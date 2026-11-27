@@ -1,0 +1,58 @@
+name: reels-autopilot
+
+on:
+  schedule:
+    # Har 15 minute me ek tick. (Private repo hai to free minutes kam padte hain, SETUP_GUIDE dekho.)
+    - cron: "*/15 * * * *"
+  workflow_dispatch:        # Actions tab se manually "Run workflow" ke liye
+
+# Do tick kabhi ek saath nahi chalenge (duplicate post se bachav)
+concurrency:
+  group: reels-autopilot
+  cancel-in-progress: false
+
+permissions:
+  contents: write           # schedule.db wapas repo me save karne ke liye
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Tick
+        run: python main.py tick
+        env:
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # Optional (Settings > Secrets and variables > Actions > Variables)
+          TIMEZONE: ${{ vars.TIMEZONE }}
+          REEL_SLOTS: ${{ vars.REEL_SLOTS }}
+          JITTER_MINUTES: ${{ vars.JITTER_MINUTES }}
+
+      - name: Save state (schedule.db)
+        if: always()
+        run: |
+          git config user.name "reels-bot"
+          git config user.email "reels-bot@users.noreply.github.com"
+          git add data/schedule.db
+          if ! git diff --cached --quiet; then
+            git commit -m "state $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            git pull --rebase --autostash
+            git push
+          fi
