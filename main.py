@@ -70,6 +70,7 @@ ENV_MAP = {
     "TIMEZONE": "timezone", "REEL_SLOTS": "slots", "JITTER_MINUTES": "jitter_minutes",
     "MAX_LATE_MINUTES": "max_late_minutes", "DAYS_AHEAD": "days_ahead",
     "IG_API_VERSION": "api_version", "TOKEN_REFRESH_DAYS": "token_refresh_days",
+    "NOTIFY_ON_POST": "notify_on_post",
 }
 
 
@@ -90,6 +91,8 @@ def load_config():
     cfg["days_ahead"] = int(cfg.get("days_ahead", 1))          # aaj + itne din aage
     cfg["token_refresh_days"] = int(cfg.get("token_refresh_days", 30))
     cfg["max_per_tick"] = int(cfg.get("max_per_tick", 4))
+    # har successful post par Telegram message (band karna ho: NOTIFY_ON_POST=false)
+    cfg["notify_on_post"] = str(cfg.get("notify_on_post", "true")).strip().lower() not in ("0", "false", "no", "off")
     slots = cfg.get("slots") or DEFAULT_SLOTS
     if isinstance(slots, str):
         slots = [s.strip() for s in slots.split(",") if s.strip()]
@@ -470,6 +473,8 @@ def publish_due(cfg, db, dry=False):
                 media = post_reel(cfg, db, token, fresh)
                 set_status(db, row["id"], "done", media_id=str(media), error="")
                 print(f"DONE: {label} -> {media}")
+                if cfg.get("notify_on_post", True):
+                    notify(cfg, f"Posted \u2705 {label}\n{row['line1']} / {row['line2']}")
                 posted += 1
                 last_err = None
                 break
