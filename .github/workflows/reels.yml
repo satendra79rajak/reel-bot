@@ -48,11 +48,27 @@ jobs:
       - name: Save state (schedule.db)
         if: always()
         run: |
+          # schedule.db sirf ye bot likhta hai, isliye "merge" ki jagah: latest repo lo, apni DB upar rakho, push.
+          # (Isse binary merge conflict nahi aata, chahe tum beech me koi file upload kar do.)
           git config user.name "reels-bot"
           git config user.email "reels-bot@users.noreply.github.com"
-          git add data/schedule.db
-          if ! git diff --cached --quiet; then
+          [ -f data/schedule.db ] || exit 0
+          cp data/schedule.db "$RUNNER_TEMP/schedule.db"
+          for i in 1 2 3 4; do
+            git fetch origin main
+            git reset --hard origin/main
+            mkdir -p data
+            cp "$RUNNER_TEMP/schedule.db" data/schedule.db
+            git add data/schedule.db
+            if git diff --cached --quiet; then
+              echo "State me koi badlav nahi."
+              exit 0
+            fi
             git commit -m "state $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            git pull --rebase --autostash
-            git push
-          fi
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "Push fail (koshish $i), 5 sec baad dobara..."
+            sleep 5
+          done
+          exit 1
