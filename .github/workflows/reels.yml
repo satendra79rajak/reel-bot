@@ -2,17 +2,15 @@ name: reels-autopilot
 
 on:
   schedule:
-    # Har 15 minute me ek tick. (Private repo hai to free minutes kam padte hain, SETUP_GUIDE dekho.)
     - cron: "*/15 * * * *"
-  workflow_dispatch:        # Actions tab se manually "Run workflow" ke liye
+  workflow_dispatch:
 
-# Do tick kabhi ek saath nahi chalenge (duplicate post se bachav)
 concurrency:
   group: reels-autopilot
   cancel-in-progress: false
 
 permissions:
-  contents: write           # schedule.db wapas repo me save karne ke liye
+  contents: write
 
 jobs:
   tick:
@@ -40,7 +38,6 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          # Optional (Settings > Secrets and variables > Actions > Variables)
           TIMEZONE: ${{ vars.TIMEZONE }}
           REEL_SLOTS: ${{ vars.REEL_SLOTS }}
           JITTER_MINUTES: ${{ vars.JITTER_MINUTES }}
@@ -48,8 +45,6 @@ jobs:
       - name: Save state (schedule.db)
         if: always()
         run: |
-          # schedule.db sirf ye bot likhta hai, isliye "merge" ki jagah: latest repo lo, apni DB upar rakho, push.
-          # (Isse binary merge conflict nahi aata, chahe tum beech me koi file upload kar do.)
           git config user.name "reels-bot"
           git config user.email "reels-bot@users.noreply.github.com"
           [ -f data/schedule.db ] || exit 0
