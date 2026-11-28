@@ -26,6 +26,7 @@ import random
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -36,7 +37,8 @@ import requests
 BASE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(BASE)
 
-DB_PATH = os.path.join("data", "schedule.db")
+VERSION = "v7-state-branch"
+DB_PATH = os.path.join("state", "schedule.db")
 LOCK_PATH = os.path.join("data", ".lock")
 
 DEFAULT_SLOTS = ["07:30", "09:00", "10:30", "12:00", "13:30", "15:00",
@@ -183,6 +185,7 @@ def set_status(db, rid, status, **fields):
 # Telegram alerts
 # =====================================================================
 def notify(cfg, text):
+    text = f"{text}\n(main.py {VERSION})"
     print("[ALERT]", text)
     tok, chat = cfg.get("telegram_bot_token"), cfg.get("telegram_chat_id")
     if not tok or not chat:
@@ -484,6 +487,7 @@ def publish_due(cfg, db, dry=False):
             if not dry:
                 set_status(db, row["id"], "missed", error="bahut late (tick/PC band tha)")
                 notify(cfg, f"Reel {label} miss ho gayi (bahut late). Skip kar di.")
+                state_push()
             continue
         if dry:
             print(f"[dry-run] post hoti: {label}  {row['line1']} / {row['line2']}")
@@ -500,6 +504,7 @@ def publish_due(cfg, db, dry=False):
                 media = post_reel(cfg, db, token, fresh)
                 set_status(db, row["id"], "done", media_id=str(media), error="")
                 print(f"DONE: {label} -> {media}")
+                state_push()                                  # turant save, taaki dobara post na ho
                 if cfg.get("notify_on_post", True):
                     notify(cfg, f"Posted \u2705 {label}\n{row['line1']} / {row['line2']}")
                 posted += 1
@@ -557,6 +562,57 @@ def prune(db):
         print(f"{n} purani rows saaf.")
 
 
+
+# =====================================================================
+# State sync: schedule.db ko alag 'state' branch me rakhte hain
+# (main branch se alag, isliye tumhare file upload se kabhi conflict nahi hota)
+# =====================================================================
+STATE_BRANCH = "state"
+
+
+def in_actions():
+    return os.environ.get("GITHUB_ACTIONS") == "true" and os.path.isdir(".git")
+
+
+def _git(*args, input=None):
+    return subprocess.run(["git", *args], capture_output=True, input=input)
+
+
+def state_pull():
+    if not in_actions():
+        return
+    r = _git("fetch", "--depth=1", "origin", f"+refs/heads/{STATE_BRANCH}:refs/remotes/origin/{STATE_BRANCH}")
+    if r.returncode != 0:
+        print("'state' branch abhi nahi hai (pehli baar): nayi DB banegi.")
+        return
+    r = _git("show", f"refs/remotes/origin/{STATE_BRANCH}:schedule.db")
+    if r.returncode == 0 and r.stdout:
+        os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+        with open(DB_PATH, "wb") as f:
+            f.write(r.stdout)
+        print("State 'state' branch se load hui.")
+
+
+def state_push():
+    """DB ko 'state' branch par save karo (sirf 1 commit rakhte hain, history badhti nahi)."""
+    if not in_actions() or not os.path.exists(DB_PATH):
+        return True
+    err = b""
+    for _ in range(3):
+        blob = _git("hash-object", "-w", DB_PATH).stdout.decode().strip()
+        tree = _git("mktree", input=f"100644 blob {blob}\tschedule.db\n".encode()).stdout.decode().strip()
+        c = _git("-c", "user.name=reels-bot", "-c", "user.email=reels-bot@users.noreply.github.com",
+                 "commit-tree", tree, "-m", f"state {to_iso(utcnow())}")
+        commit = c.stdout.decode().strip()
+        if commit:
+            p = _git("push", "--force", "origin", f"{commit}:refs/heads/{STATE_BRANCH}")
+            if p.returncode == 0:
+                return True
+            err = p.stderr
+        time.sleep(3)
+    print("STATE SAVE FAIL:", err.decode(errors="ignore")[-300:])
+    return False
+
 # =====================================================================
 # Lock (do tick ek saath na chalein)
 # =====================================================================
@@ -586,6 +642,8 @@ def run_tick(cfg, quotes_file=None, dry=False):
         path = os.path.join(tmp, "schedule.db")
         if os.path.exists(DB_PATH):
             shutil.copy(DB_PATH, path)
+    if not dry:
+        state_pull()
     db = open_db(path)
     try:
         db.execute("UPDATE reels SET status='pending' WHERE status='processing'")   # crash ke baad
@@ -603,9 +661,12 @@ def run_tick(cfg, quotes_file=None, dry=False):
             prune(db)
     finally:
         db.close()
+    if not dry and not state_push():
+        notify(cfg, "STATE SAVE FAIL: schedule 'state' branch par save nahi hui. Duplicate post ka risk, Actions log dekho.")
 
 
 def cmd_tick(args):
+    print(f"main.py {VERSION}")
     cfg = load_config()
     require(cfg, ["cloudinary_api_secret"])
     if not args.dry_run:
