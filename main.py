@@ -70,7 +70,7 @@ ENV_MAP = {
     "TIMEZONE": "timezone", "REEL_SLOTS": "slots", "JITTER_MINUTES": "jitter_minutes",
     "MAX_LATE_MINUTES": "max_late_minutes", "DAYS_AHEAD": "days_ahead",
     "IG_API_VERSION": "api_version", "TOKEN_REFRESH_DAYS": "token_refresh_days",
-    "NOTIFY_ON_POST": "notify_on_post",
+    "NOTIFY_ON_POST": "notify_on_post", "IG_API_HOST": "api_host",
 }
 
 
@@ -225,9 +225,34 @@ class TokenError(Exception):
     pass
 
 
+def resolve_host(cfg, db, token, dry=False):
+    """Token Instagram-login wala hai (graph.instagram.com) ya Facebook-type (graph.facebook.com)? Khud pata lagao."""
+    forced = (cfg.get("api_host") or "").strip()
+    if forced:
+        return forced
+    fp = hashlib.sha256(token.encode()).hexdigest()[:12]
+    if kv_get(db, "api_host_fp") == fp and kv_get(db, "api_host"):
+        return kv_get(db, "api_host")
+    if dry or not token:
+        return "graph.instagram.com"
+    ver, ig_id = cfg["api_version"], cfg.get("ig_user_id")
+    for host, node in (("graph.instagram.com", "me"), ("graph.facebook.com", ig_id or "me")):
+        try:
+            r = requests.get(f"https://{host}/{ver}/{node}", params={"fields": "id"},
+                             headers={"Authorization": f"Bearer {token}"}, timeout=30)
+            if r.status_code < 400 and "error" not in r.json():
+                kv_set(db, "api_host", host)
+                kv_set(db, "api_host_fp", fp)
+                print(f"Token {host} par chalta hai.")
+                return host
+        except Exception:
+            pass
+    return "graph.instagram.com"       # dono fail: asli error aage alert me dikhega
+
+
 def maybe_refresh_token(cfg, db, dry=False):
     at = kv_get(db, "ig_token_at")
-    if not at:
+    if not at or cfg.get("_host") != "graph.instagram.com":    # Facebook-type token is endpoint se refresh nahi hota
         return
     age = (utcnow() - from_iso(at)).days
     if age < cfg["token_refresh_days"] or dry:
@@ -254,7 +279,7 @@ def maybe_refresh_token(cfg, db, dry=False):
 # Instagram + Cloudinary
 # =====================================================================
 def ig_request(method, cfg, token, path, **kw):
-    url = f"https://graph.instagram.com/{cfg['api_version']}/{path}"
+    url = f"https://{cfg.get('_host', 'graph.instagram.com')}/{cfg['api_version']}/{path}"
     r = requests.request(method, url, headers={"Authorization": f"Bearer {token}"}, timeout=60, **kw)
     try:
         data = r.json()
@@ -408,6 +433,8 @@ def wait_finished(cfg, token, container):
 def post_reel(cfg, db, token, row):
     """Ek reel publish karo. Retry me double-post na ho, isliye container_id yaad rakhte hain."""
     ig_id = cfg.get("ig_user_id") or "me"
+    if cfg.get("_host") == "graph.facebook.com" and ig_id == "me":
+        raise RuntimeError("IG_USER_ID secret zaroori hai (Instagram account ki numeric ID).")
 
     cid = row["container_id"]
     if cid:                                               # pichli koshish adhoori reh gayi thi
@@ -563,7 +590,8 @@ def run_tick(cfg, quotes_file=None, dry=False):
     try:
         db.execute("UPDATE reels SET status='pending' WHERE status='processing'")   # crash ke baad
         db.commit()
-        current_token(cfg, db)
+        tok = current_token(cfg, db)
+        cfg["_host"] = resolve_host(cfg, db, tok, dry)
         maybe_refresh_token(cfg, db, dry)
         try:
             fill_schedule(cfg, db, quotes_file) if (quotes_file or not dry) else None
@@ -661,4 +689,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main() 
+    main()
