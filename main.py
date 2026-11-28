@@ -262,7 +262,7 @@ def ig_request(method, cfg, token, path, **kw):
         raise RuntimeError(f"Instagram bad response: {r.text[:300]}")
     if r.status_code >= 400 or "error" in data:
         err = data.get("error", data)
-        if isinstance(err, dict) and (err.get("code") == 190 or err.get("type") == "OAuthException"):
+        if isinstance(err, dict) and err.get("code") == 190:      # sirf ye asli "token kharab/expire" hai
             raise TokenError(json.dumps(err)[:300])
         raise RuntimeError(f"Instagram error: {json.dumps(err)[:400]}")
     return data
@@ -480,8 +480,13 @@ def publish_due(cfg, db, dry=False):
                 break
             except TokenError as e:
                 set_status(db, row["id"], "pending", error=str(e)[:200])
-                notify(cfg, "INSTAGRAM TOKEN INVALID/EXPIRE. Posting ruki hai.\n"
-                            "Meta dashboard se naya token generate karke IG_ACCESS_TOKEN update karo.")
+                print(f"TOKEN ERROR: {e}")
+                last = kv_get(db, "token_err_alert_at")
+                if not last or utcnow() - from_iso(last) > dt.timedelta(hours=6):
+                    kv_set(db, "token_err_alert_at", to_iso(utcnow()))
+                    notify(cfg, "INSTAGRAM TOKEN INVALID/EXPIRE. Posting ruki hai.\n"
+                                f"Instagram ka error: {str(e)[:300]}\n"
+                                "Meta dashboard se naya token generate karke IG_ACCESS_TOKEN update karo.")
                 return
             except Exception as e:
                 last_err = e
