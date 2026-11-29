@@ -137,6 +137,62 @@
       color: var(--green);
     }
 
+    .token-badge {
+      display: none;
+      align-items: center;
+      gap: 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--amber-soft);
+      color: var(--amber);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      white-space: nowrap;
+      margin-top: 4px;
+      width: fit-content;
+    }
+    .token-badge.show { display: inline-flex; }
+    .token-badge.critical {
+      background: var(--red-soft);
+      color: var(--red);
+      border-color: rgba(239, 68, 68, 0.4);
+    }
+    .remix-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin-top: 8px;
+      padding: 6px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .remix-btn:hover { background: var(--accent); color: #fff; }
+    .winner-chip {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--amber-soft);
+      color: var(--amber);
+      margin-left: 4px;
+    }
+    .live-dot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--green);
+      margin-right: 3px;
+      vertical-align: middle;
+    }
+
     .status-pill.demo {
       background: var(--amber-soft);
       color: var(--amber);
@@ -884,6 +940,7 @@
             <span id="sourceBadge" class="status-pill demo">Demo</span>
           </div>
           <div class="brand-sub" id="lastSyncText">Syncing analytics...</div>
+          <div id="tokenBadge" class="token-badge" title="Telegram me /settoken bhej kar renew karo"></div>
         </div>
       </div>
       <div class="header-actions">
@@ -1063,6 +1120,9 @@
         timezone: "Asia/Kolkata",
         generated_at: "2026-11-29T12:00:00+00:00",
         current_followers: 1428,
+        token_days_left: 8,
+        token_expiry_warning: true,
+        bot_username: "",
         reels: [
           {
             id: 109, day: "2026-11-29", date_display: "29/11/2026", slot: "15:00", reel_num: 3, reel_label: "#03",
@@ -1424,6 +1484,12 @@
               <span class="detail-pill">Saved: <strong>${fmtNum(m.saved)}</strong></span>
               <span class="detail-pill">Followers: <strong>${fBefore} → ${fAfter}</strong></span>
             </div>
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+              <button type="button" class="remix-btn" data-remix-id="${r.id}">
+                <span>♻️ Remix Quote</span>${(r.metrics_7d && (r.metrics_7d.views || 0) >= 10000) ? '<span class="winner-chip">🔥 7d Winner</span>' : ''}
+              </button>
+              ${m.is_live_preview ? '<span style="font-size:11px;color:var(--green);font-weight:600;"><span class="live-dot"></span>Live tracking (&lt;24h)</span>' : ''}
+            </div>
           </div>
         `;
       }
@@ -1504,6 +1570,16 @@
       function renderAll() {
         if (state.data && state.data.account) {
           document.getElementById("accountName").textContent = state.data.account;
+        }
+        const tBadge = document.getElementById("tokenBadge");
+        const dLeft = state.data ? state.data.token_days_left : null;
+        if (tBadge && dLeft !== null && dLeft !== undefined && Number(dLeft) <= 10) {
+          const days = Math.max(0, Number(dLeft));
+          tBadge.textContent = `🔑 IG Token: Active (${days} day${days === 1 ? "" : "s"} left)`;
+          tBadge.classList.add("show");
+          tBadge.classList.toggle("critical", days <= 3);
+        } else if (tBadge) {
+          tBadge.classList.remove("show", "critical");
         }
         const filtered = getFilteredReels();
         renderKPIs(filtered);
@@ -1663,6 +1739,33 @@
 
         // Table row expand + Date group header quick filter
         document.getElementById("tableBody").addEventListener("click", (e) => {
+          const remixBtn = e.target.closest(".remix-btn");
+          if (remixBtn && remixBtn.dataset.remixId) {
+            e.stopPropagation();
+            haptic("impact");
+            const rid = remixBtn.dataset.remixId;
+            const cmdText = `/remix ${rid}`;
+            const botUser = (state.data && state.data.bot_username) ? state.data.bot_username.replace(/^@/, "") : "";
+            try {
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(cmdText).catch(() => {});
+              } else {
+                const ta = document.createElement("textarea");
+                ta.value = cmdText;
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand("copy");
+                document.body.removeChild(ta);
+              }
+            } catch (_) {}
+            if (botUser && tg && typeof tg.openTelegramLink === "function") {
+              tg.openTelegramLink(`https://t.me/${botUser}?start=remix_${rid}`);
+              showToast(`♻️ Opening bot to remix Reel #${rid}...`);
+            } else {
+              showToast(`♻️ Copied "${cmdText}" — paste in bot chat to schedule remix!`);
+            }
+            return;
+          }
           const grp = e.target.closest(".date-group-row");
           if (grp && grp.dataset.groupDay) {
             openDateModal(grp.dataset.groupDay);
