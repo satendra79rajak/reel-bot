@@ -1,0 +1,1859 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>@lensbysatendra — Reels Analytics Mini App</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg: var(--tg-theme-bg-color, #0e1117);
+      --bg-secondary: var(--tg-theme-secondary-bg-color, #161b24);
+      --surface: var(--tg-theme-section-bg-color, #1b2230);
+      --surface-hover: #232c3d;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.28);
+      --text: var(--tg-theme-text-color, #f1f5f9);
+      --text-muted: var(--tg-theme-hint-color, #94a3b8);
+      --accent: var(--tg-theme-button-color, #3b82f6);
+      --accent-text: var(--tg-theme-button-text-color, #ffffff);
+      --accent-soft: rgba(59, 130, 246, 0.16);
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.16);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.16);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.16);
+      --group-bg: rgba(59, 130, 246, 0.09);
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      --radius: 14px;
+      --radius-sm: 10px;
+    }
+
+    html[data-theme="light"] {
+      --bg: var(--tg-theme-bg-color, #f3f5f9);
+      --bg-secondary: var(--tg-theme-secondary-bg-color, #ffffff);
+      --surface: var(--tg-theme-section-bg-color, #ffffff);
+      --surface-hover: #f1f5f9;
+      --border: rgba(15, 23, 42, 0.10);
+      --border-strong: rgba(15, 23, 42, 0.18);
+      --text: var(--tg-theme-text-color, #0f172a);
+      --text-muted: var(--tg-theme-hint-color, #64748b);
+      --accent: var(--tg-theme-button-color, #2563eb);
+      --accent-text: var(--tg-theme-button-text-color, #ffffff);
+      --accent-soft: rgba(37, 99, 235, 0.12);
+      --green: #16a34a;
+      --green-soft: rgba(22, 163, 74, 0.12);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.12);
+      --group-bg: rgba(37, 99, 235, 0.07);
+      --shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+      line-height: 1.4;
+      overflow-x: hidden;
+      min-height: 100vh;
+    }
+
+    .app {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 12px 12px 28px;
+    }
+
+    /* Header */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin-bottom: 10px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 11px;
+      background: linear-gradient(135deg, #2563eb, #7c3aed);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      flex-shrink: 0;
+      box-shadow: 0 4px 12px rgba(59, 130, 246, 0.35);
+    }
+
+    .brand-info {
+      min-width: 0;
+    }
+
+    .brand-title {
+      font-weight: 700;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .status-pill {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+    }
+
+    .status-pill.live {
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
+    .status-pill.demo {
+      background: var(--amber-soft);
+      color: var(--amber);
+    }
+
+    .brand-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .icon-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-secondary);
+      color: var(--text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 15px;
+      transition: background 0.15s, border-color 0.15s, transform 0.1s;
+    }
+
+    .icon-btn:active {
+      transform: scale(0.94);
+    }
+
+    .icon-btn:hover {
+      border-color: var(--border-strong);
+      background: var(--surface-hover);
+    }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    @media (max-width: 560px) {
+      .kpi-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+    }
+
+    .kpi-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .kpi-value {
+      font-size: 18px;
+      font-weight: 700;
+      margin-top: 3px;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+    }
+
+    .kpi-value.positive {
+      color: var(--green);
+    }
+
+    /* Controls Card */
+    .controls-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .controls-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* 24h / 7d Segmented Toggle */
+    .segmented {
+      display: inline-flex;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 2px;
+    }
+
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .seg-btn.active {
+      background: var(--accent);
+      color: var(--accent-text);
+      box-shadow: 0 2px 8px rgba(59, 130, 246, 0.35);
+    }
+
+    /* Date Filter Trigger */
+    .date-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-secondary);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .date-trigger.filtered {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .clear-x {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: #fff;
+      font-size: 11px;
+      margin-left: 2px;
+    }
+
+    /* Quick Sort Pills */
+    .sort-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .sort-pill {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text-muted);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s;
+      white-space: nowrap;
+    }
+
+    .sort-pill.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* Excel Table Container */
+    .sheet-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .sheet-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      background: var(--bg-secondary);
+      border-bottom: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .sheet-scroll {
+      max-height: 62vh;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .excel-grid {
+      display: grid;
+      grid-template-columns: minmax(82px, 1.18fr) 50px minmax(56px, 0.9fr) minmax(52px, 0.85fr) minmax(52px, 0.85fr) minmax(68px, 0.95fr);
+      align-items: center;
+    }
+
+    @media (max-width: 420px) {
+      .excel-grid {
+        grid-template-columns: 76px 42px 1fr 1fr 1fr 62px;
+        font-size: 12px;
+      }
+    }
+
+    .excel-header {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      background: var(--bg-secondary);
+      border-bottom: 1px solid var(--border-strong);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--text-muted);
+    }
+
+    .excel-header > div,
+    .excel-header > button {
+      padding: 9px 6px;
+      border-right: 1px solid var(--border);
+      text-align: right;
+    }
+
+    .excel-header > :first-child {
+      text-align: left;
+      padding-left: 10px;
+    }
+
+    .excel-header > :nth-child(2) {
+      text-align: center;
+    }
+
+    .excel-header > :last-child {
+      border-right: none;
+      padding-right: 10px;
+    }
+
+    .date-col-btn {
+      background: transparent;
+      border: none;
+      border-right: 1px solid var(--border);
+      color: var(--accent);
+      font: inherit;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      width: 100%;
+    }
+
+    .date-col-btn:hover {
+      background: var(--accent-soft);
+    }
+
+    /* Date Group Header Row */
+    .date-group-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      background: var(--group-bg);
+      border-bottom: 1px solid var(--border);
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    .date-group-row:first-child {
+      border-top: none;
+    }
+
+    .date-group-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .date-group-count {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+      background: var(--bg-secondary);
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+    }
+
+    /* Data Row */
+    .reel-row {
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      transition: background 0.12s;
+    }
+
+    .reel-row:hover {
+      background: var(--surface-hover);
+    }
+
+    .reel-row > div {
+      padding: 10px 6px;
+      border-right: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .reel-row > :first-child {
+      text-align: left;
+      padding-left: 10px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .reel-row > :nth-child(2) {
+      text-align: center;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .reel-row > :last-child {
+      border-right: none;
+      padding-right: 10px;
+    }
+
+    .metric-pending {
+      color: var(--text-muted);
+      opacity: 0.65;
+    }
+
+    .follower-badge {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-weight: 700;
+      font-size: 12px;
+    }
+
+    .follower-badge.pos {
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
+    .follower-badge.neg {
+      background: var(--red-soft);
+      color: var(--red);
+    }
+
+    .follower-badge.zero {
+      background: var(--bg-secondary);
+      color: var(--text-muted);
+    }
+
+    /* Expanded Detail Drawer */
+    .reel-detail {
+      display: none;
+      padding: 10px 12px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border-strong);
+      font-size: 12px;
+    }
+
+    .reel-detail.open {
+      display: block;
+    }
+
+    .quote-box {
+      padding: 8px 10px;
+      background: var(--bg-secondary);
+      border-left: 3px solid var(--accent);
+      border-radius: 6px;
+      margin-bottom: 8px;
+      color: var(--text);
+      font-weight: 500;
+    }
+
+    .detail-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .detail-pill {
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      font-size: 11px;
+    }
+
+    .detail-pill strong {
+      color: var(--text);
+    }
+
+    /* Empty State */
+    .empty-state {
+      padding: 36px 16px;
+      text-align: center;
+      color: var(--text-muted);
+    }
+
+    .empty-state h3 {
+      margin: 0 0 6px;
+      font-size: 15px;
+      color: var(--text);
+    }
+
+    .empty-state p {
+      margin: 0 0 14px;
+      font-size: 12.5px;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-text);
+      border: none;
+      padding: 9px 14px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+
+    .btn-secondary {
+      background: var(--bg-secondary);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      padding: 9px 14px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+
+    /* Modal / Bottom Sheet */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.58);
+      backdrop-filter: blur(3px);
+      display: none;
+      align-items: flex-end;
+      justify-content: center;
+      z-index: 100;
+      padding: 12px;
+    }
+
+    @media (min-width: 600px) {
+      .modal-backdrop {
+        align-items: center;
+      }
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-sheet {
+      width: 100%;
+      max-width: 420px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 18px;
+      padding: 16px;
+      box-shadow: var(--shadow);
+      max-height: 90vh;
+      overflow-y: auto;
+    }
+
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+
+    .modal-title {
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .limit-notice {
+      font-size: 11.5px;
+      color: var(--amber);
+      background: var(--amber-soft);
+      padding: 6px 10px;
+      border-radius: 8px;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .mode-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    .mode-tab {
+      padding: 8px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text-muted);
+      font-weight: 600;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+
+    .mode-tab.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .date-inputs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .date-inputs.single {
+      grid-template-columns: 1fr;
+    }
+
+    .field label {
+      display: block;
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+      font-weight: 600;
+    }
+
+    .field input[type="date"],
+    .field input[type="url"] {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+    }
+
+    /* Visual Calendar Grid */
+    .cal-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px;
+      margin-bottom: 12px;
+    }
+
+    .cal-nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+
+    .cal-month-label {
+      font-weight: 700;
+      font-size: 13.5px;
+    }
+
+    .cal-nav-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      font-weight: 700;
+    }
+
+    .cal-nav-btn:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    .cal-weekdays,
+    .cal-days {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 3px;
+      text-align: center;
+    }
+
+    .cal-weekdays span {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--text-muted);
+      padding: 4px 0;
+    }
+
+    .cal-day {
+      height: 34px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .cal-day:hover:not(:disabled) {
+      background: var(--surface-hover);
+    }
+
+    .cal-day.has-data::after {
+      content: "";
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--green);
+      position: absolute;
+      bottom: 3px;
+    }
+
+    .cal-day.selected {
+      background: var(--accent);
+      color: #fff;
+    }
+
+    .cal-day.in-range {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .cal-day:disabled {
+      opacity: 0.25;
+      cursor: not-allowed;
+      text-decoration: line-through;
+    }
+
+    .cal-presets {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .preset-btn {
+      font-size: 11.5px;
+      padding: 5px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-secondary);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    .modal-footer {
+      display: flex;
+      gap: 8px;
+      justify-content: flex-end;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%) translateY(20px);
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      padding: 9px 14px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.2s;
+      z-index: 200;
+      box-shadow: var(--shadow);
+      max-width: 92vw;
+      text-align: center;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <!-- Top Header -->
+    <header class="header">
+      <div class="brand">
+        <div class="brand-icon">📊</div>
+        <div class="brand-info">
+          <div class="brand-title">
+            <span id="accountName">@lensbysatendra</span>
+            <span id="sourceBadge" class="status-pill demo">Demo</span>
+          </div>
+          <div class="brand-sub" id="lastSyncText">Syncing analytics...</div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="refreshBtn" class="icon-btn" title="Refresh Live Data" aria-label="Refresh">🔄</button>
+        <button id="themeBtn" class="icon-btn" title="Switch Theme" aria-label="Toggle Theme">☀️</button>
+        <button id="settingsBtn" class="icon-btn" title="Data Source Settings" aria-label="Settings">⚙️</button>
+      </div>
+    </header>
+
+    <!-- KPI Summary Strip -->
+    <section class="kpi-grid" aria-label="Summary Metrics">
+      <div class="kpi-card">
+        <div class="kpi-label"><span>Views</span><span id="kpiWindowTag1">24h</span></div>
+        <div class="kpi-value" id="kpiViews">--</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label"><span>Likes</span><span id="kpiWindowTag2">24h</span></div>
+        <div class="kpi-value" id="kpiLikes">--</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label"><span>Comments</span><span id="kpiWindowTag3">24h</span></div>
+        <div class="kpi-value" id="kpiComments">--</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label"><span>Followers Gain</span><span id="kpiFollowersNow"></span></div>
+        <div class="kpi-value positive" id="kpiFollowers">--</div>
+      </div>
+    </section>
+
+    <!-- Controls: 24h/7d Toggle + Date Filter + Sort Pills -->
+    <section class="controls-card">
+      <div class="controls-top">
+        <div class="segmented" role="tablist" aria-label="Metrics Window">
+          <button id="win24hBtn" class="seg-btn active" data-window="24h" role="tab" aria-selected="true">24h Data</button>
+          <button id="win7dBtn" class="seg-btn" data-window="7d" role="tab" aria-selected="false">7d Data</button>
+        </div>
+
+        <button id="openDateFilterBtn" class="date-trigger" type="button">
+          <span>📅</span>
+          <span id="dateFilterLabel">All Dates</span>
+        </button>
+      </div>
+
+      <div class="sort-bar" role="group" aria-label="Quick Sort Filters">
+        <button class="sort-pill active" data-sort="latest" type="button">Latest First</button>
+        <button class="sort-pill" data-sort="views_desc" type="button">Highest Views</button>
+        <button class="sort-pill" data-sort="views_asc" type="button">Lowest Views</button>
+        <button class="sort-pill" data-sort="followers_desc" type="button">Highest Followers Gained</button>
+      </div>
+    </section>
+
+    <!-- Excel-Style Vertical Scroll Table -->
+    <section class="sheet-card">
+      <div class="sheet-meta">
+        <span id="rowCountLabel">Showing 0 reels</span>
+        <span>Tap any row for quote &amp; details</span>
+      </div>
+
+      <div class="sheet-scroll" id="sheetScroll">
+        <div class="excel-grid excel-header">
+          <button id="dateHeaderBtn" class="date-col-btn" type="button" title="Filter by Date (Max 28/12/2026)">
+            <span>Date</span>
+            <span>📅</span>
+          </button>
+          <div>Reel #</div>
+          <div>Views</div>
+          <div>Likes</div>
+          <div>Comm.</div>
+          <div>Follow +</div>
+        </div>
+        <div id="tableBody"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Interactive Calendar / Date Filter Modal (Max: 28/12/2026) -->
+  <div class="modal-backdrop" id="dateModal" aria-hidden="true">
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="dateModalTitle">
+      <div class="modal-head">
+        <div class="modal-title" id="dateModalTitle">📅 Filter by Date</div>
+        <button id="closeDateModalBtn" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="limit-notice">
+        <span>🔒</span>
+        <span>Strict limit active: maximum selectable date is <strong>28/12/2026</strong>.</span>
+      </div>
+
+      <div class="mode-tabs">
+        <button id="modeSingleBtn" class="mode-tab active" type="button">Single Date</button>
+        <button id="modeRangeBtn" class="mode-tab" type="button">Date Range</button>
+      </div>
+
+      <div id="dateInputsWrap" class="date-inputs single">
+        <div class="field">
+          <label id="startDateLabel" for="startDateInput">Select Date</label>
+          <input id="startDateInput" type="date" max="2026-12-28" />
+        </div>
+        <div class="field" id="endDateField" style="display:none;">
+          <label for="endDateInput">To Date</label>
+          <input id="endDateInput" type="date" max="2026-12-28" />
+        </div>
+      </div>
+
+      <div class="cal-box">
+        <div class="cal-nav">
+          <button id="calPrevBtn" class="cal-nav-btn" type="button" aria-label="Previous Month">‹</button>
+          <div id="calMonthLabel" class="cal-month-label">November 2026</div>
+          <button id="calNextBtn" class="cal-nav-btn" type="button" aria-label="Next Month">›</button>
+        </div>
+        <div class="cal-weekdays">
+          <span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span>
+        </div>
+        <div id="calDaysGrid" class="cal-days"></div>
+      </div>
+
+      <div class="cal-presets">
+        <button id="presetTodayBtn" class="preset-btn" type="button">Latest Day</button>
+        <button id="preset7dBtn" class="preset-btn" type="button">Last 7 Days</button>
+        <button id="presetClearBtn" class="preset-btn" type="button">All Dates</button>
+      </div>
+
+      <div class="modal-footer">
+        <button id="cancelDateBtn" class="btn-secondary" type="button">Cancel</button>
+        <button id="applyDateBtn" class="btn-primary" type="button">Apply Filter</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Data Source / Settings Modal -->
+  <div class="modal-backdrop" id="settingsModal" aria-hidden="true">
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+      <div class="modal-head">
+        <div class="modal-title" id="settingsModalTitle">⚙️ Live Data Source</div>
+        <button id="closeSettingsBtn" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="field" style="margin-bottom:12px;">
+        <label for="jsonUrlInput">Raw analytics_data.json URL (GitHub state branch)</label>
+        <input id="jsonUrlInput" type="url" placeholder="https://raw.githubusercontent.com/<user>/<repo>/state/analytics_data.json" />
+      </div>
+
+      <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:14px;">
+        GitHub Pages par host karne par ye URL apne aap detect ho jata hai. Agar custom repo use karna ho toh yahan raw JSON link paste karke Save karo.
+      </div>
+
+      <div class="modal-footer">
+        <button id="resetUrlBtn" class="btn-secondary" type="button">Auto-Detect</button>
+        <button id="saveUrlBtn" class="btn-primary" type="button">Save &amp; Sync</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      // ================================================================
+      // Strict Date Limit: 28/12/2026 (28 December 2026)
+      // ================================================================
+      const MAX_DATE = "2026-12-28";
+      const MAX_YEAR = 2026;
+      const MAX_MONTH = 11; // 0-indexed: 11 = December
+
+      const STORAGE_URL_KEY = "v8_analytics_json_url";
+      const STORAGE_THEME_KEY = "v8_analytics_theme";
+
+      // Optional manual fallback (leave blank for automatic GitHub Pages detection)
+      const DEFAULT_JSON_URL = "";
+
+      // Realistic preview fallback when opened locally or before first workflow tick
+      const DEMO_DATA = {
+        version: "v8-analytics",
+        account: "@lensbysatendra",
+        timezone: "Asia/Kolkata",
+        generated_at: "2026-11-29T12:00:00+00:00",
+        current_followers: 1428,
+        reels: [
+          {
+            id: 109, day: "2026-11-29", date_display: "29/11/2026", slot: "15:00", reel_num: 3, reel_label: "#03",
+            line1: "🗿 Khamoshi ko kamzori mat samajhna,", line2: "waqt aane par jawab sabko milta hai.",
+            status: "done", posted_at: "2026-11-29T09:32:00+00:00", followers_before: 1428,
+            metrics_24h: { views: null, likes: null, comments: null, shares: null, saved: null, reach: null, followers_after: null, follower_increase: null, tracked_at: null },
+            metrics_7d: { views: null, likes: null, comments: null, shares: null, saved: null, reach: null, followers_after: null, follower_increase: null, tracked_at: null }
+          },
+          {
+            id: 108, day: "2026-11-29", date_display: "29/11/2026", slot: "10:30", reel_num: 2, reel_label: "#02",
+            line1: "🚩 Jahan izzat na mile,", line2: "wahan rukna bewakoofi hai.",
+            status: "done", posted_at: "2026-11-29T05:02:00+00:00", followers_before: 1413,
+            metrics_24h: { views: 6420, likes: 418, comments: 29, shares: 54, saved: 112, reach: 5890, followers_after: 1428, follower_increase: 15, tracked_at: "2026-11-29T11:45:00+00:00" },
+            metrics_7d: { views: null, likes: null, comments: null, shares: null, saved: null, reach: null, followers_after: null, follower_increase: null, tracked_at: null }
+          },
+          {
+            id: 107, day: "2026-11-29", date_display: "29/11/2026", slot: "07:30", reel_num: 1, reel_label: "#01",
+            line1: "🗿 Log tumhari kadar tab karenge,", line2: "jab tum khud ki karoge.",
+            status: "done", posted_at: "2026-11-29T02:01:00+00:00", followers_before: 1381,
+            metrics_24h: { views: 14850, likes: 1120, comments: 64, shares: 188, saved: 340, reach: 13200, followers_after: 1413, follower_increase: 32, tracked_at: "2026-11-29T11:30:00+00:00" },
+            metrics_7d: { views: null, likes: null, comments: null, shares: null, saved: null, reach: null, followers_after: null, follower_increase: null, tracked_at: null }
+          },
+          {
+            id: 106, day: "2026-11-28", date_display: "28/11/2026", slot: "21:00", reel_num: 3, reel_label: "#03",
+            line1: "⚜️ Dusron ke aage jhukna band karo,", line2: "apni value khud create karo.",
+            status: "done", posted_at: "2026-11-28T15:31:00+00:00", followers_before: 1336,
+            metrics_24h: { views: 22400, likes: 1840, comments: 95, shares: 310, saved: 520, reach: 19800, followers_after: 1381, follower_increase: 45, tracked_at: "2026-11-29T15:35:00+00:00" },
+            metrics_7d: { views: 41200, likes: 3210, comments: 162, shares: 540, saved: 910, reach: 36900, followers_after: 1428, follower_increase: 92, tracked_at: "2026-11-29T15:35:00+00:00" }
+          },
+          {
+            id: 105, day: "2026-11-28", date_display: "28/11/2026", slot: "15:00", reel_num: 2, reel_label: "#02",
+            line1: "🗿 Kisi ki galti ki saza,", line2: "khud ko niche gira kar mat do.",
+            status: "done", posted_at: "2026-11-28T09:30:00+00:00", followers_before: 1327,
+            metrics_24h: { views: 3910, likes: 245, comments: 14, shares: 28, saved: 67, reach: 3520, followers_after: 1336, follower_increase: 9, tracked_at: "2026-11-29T09:40:00+00:00" },
+            metrics_7d: { views: 7840, likes: 510, comments: 31, shares: 65, saved: 142, reach: 7100, followers_after: 1352, follower_increase: 25, tracked_at: "2026-11-29T09:40:00+00:00" }
+          },
+          {
+            id: 104, day: "2026-11-28", date_display: "28/11/2026", slot: "09:00", reel_num: 1, reel_label: "#01",
+            line1: "🚩 Jab tum apni value badhaoge,", line2: "log khud tumhare peeche ayenge.",
+            status: "done", posted_at: "2026-11-28T03:35:00+00:00", followers_before: 1309,
+            metrics_24h: { views: 9180, likes: 620, comments: 41, shares: 92, saved: 195, reach: 8340, followers_after: 1327, follower_increase: 18, tracked_at: "2026-11-29T03:45:00+00:00" },
+            metrics_7d: { views: 18600, likes: 1290, comments: 78, shares: 210, saved: 410, reach: 16900, followers_after: 1361, follower_increase: 52, tracked_at: "2026-11-29T03:45:00+00:00" }
+          },
+          {
+            id: 103, day: "2026-11-27", date_display: "27/11/2026", slot: "19:00", reel_num: 2, reel_label: "#02",
+            line1: "⚡ Discipline wahan kaam aata hai,", line2: "jahan motivation khatam ho jata hai.",
+            status: "done", posted_at: "2026-11-27T13:30:00+00:00", followers_before: 1286,
+            metrics_24h: { views: 11250, likes: 790, comments: 53, shares: 124, saved: 260, reach: 10100, followers_after: 1309, follower_increase: 23, tracked_at: "2026-11-28T13:40:00+00:00" },
+            metrics_7d: { views: 26400, likes: 1920, comments: 112, shares: 305, saved: 615, reach: 23800, followers_after: 1350, follower_increase: 64, tracked_at: "2026-11-29T13:40:00+00:00" }
+          },
+          {
+            id: 102, day: "2026-11-27", date_display: "27/11/2026", slot: "12:00", reel_num: 1, reel_label: "#01",
+            line1: "🗿 Har kisi ko safai dena band karo,", line2: "jo samajhna chahta hai wo khud samajh lega.",
+            status: "done", posted_at: "2026-11-27T06:30:00+00:00", followers_before: 1274,
+            metrics_24h: { views: 5340, likes: 350, comments: 19, shares: 44, saved: 98, reach: 4880, followers_after: 1286, follower_increase: 12, tracked_at: "2026-11-28T06:40:00+00:00" },
+            metrics_7d: { views: 12100, likes: 810, comments: 46, shares: 110, saved: 235, reach: 11050, followers_after: 1311, follower_increase: 37, tracked_at: "2026-11-29T06:40:00+00:00" }
+          }
+        ]
+      };
+
+      // App State
+      const state = {
+        data: DEMO_DATA,
+        isLive: false,
+        windowKey: "24h",       // "24h" | "7d"
+        sortBy: "latest",       // "latest" | "views_desc" | "views_asc" | "followers_desc"
+        dateMode: "single",     // "single" | "range"
+        filterStart: "",        // YYYY-MM-DD (<= 2026-12-28)
+        filterEnd: "",          // YYYY-MM-DD (<= 2026-12-28)
+        draftMode: "single",
+        draftStart: "",
+        draftEnd: "",
+        calYear: 2026,
+        calMonth: 10,           // 0-indexed: 10 = Nov 2026
+        expandedIds: new Set(),
+      };
+
+      // Telegram WebApp SDK Safe Handle
+      const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+
+      function haptic(type) {
+        try {
+          if (tg && tg.HapticFeedback) {
+            if (type === "select") tg.HapticFeedback.selectionChanged();
+            else tg.HapticFeedback.impactOccurred("light");
+          }
+        } catch (_) {}
+      }
+
+      function storageGet(k) {
+        try { return window.localStorage.getItem(k); } catch (_) { return null; }
+      }
+
+      function storageSet(k, v) {
+        try {
+          if (v === null) window.localStorage.removeItem(k);
+          else window.localStorage.setItem(k, v);
+        } catch (_) {}
+      }
+
+      function showToast(msg) {
+        const el = document.getElementById("toast");
+        el.textContent = msg;
+        el.classList.add("show");
+        clearTimeout(showToast._t);
+        showToast._t = setTimeout(() => el.classList.remove("show"), 2400);
+      }
+
+      function clampDate(iso) {
+        if (!iso) return "";
+        return iso > MAX_DATE ? MAX_DATE : iso;
+      }
+
+      function fmtDDMMYYYY(iso) {
+        if (!iso || iso.length < 10) return iso || "";
+        const [y, m, d] = iso.slice(0, 10).split("-");
+        return `${d}/${m}/${y}`;
+      }
+
+      function fmtNum(v) {
+        if (v === null || v === undefined || Number.isNaN(Number(v))) return "--";
+        const n = Number(v);
+        if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, "") + "M";
+        if (n >= 10000) return (n / 1000).toFixed(1).replace(/\.0$/, "") + "K";
+        return n.toLocaleString("en-IN");
+      }
+
+      function getMetricObj(reel) {
+        return state.windowKey === "7d" ? (reel.metrics_7d || {}) : (reel.metrics_24h || {});
+      }
+
+      function escapeHtml(s) {
+        return String(s || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      // ================================================================
+      // Auto-detect GitHub Pages -> raw state/analytics_data.json URL
+      // ================================================================
+      function resolveDataUrl() {
+        const params = new URLSearchParams(window.location.search);
+        const qpData = params.get("data");
+        if (qpData && qpData.startsWith("https://")) return qpData;
+
+        const qpRepo = params.get("repo");
+        if (qpRepo && qpRepo.includes("/")) {
+          return `https://raw.githubusercontent.com/${qpRepo.replace(/^\/|\/$/g, "")}/state/analytics_data.json`;
+        }
+
+        const saved = storageGet(STORAGE_URL_KEY);
+        if (saved && saved.startsWith("https://")) return saved;
+
+        if (DEFAULT_JSON_URL && DEFAULT_JSON_URL.startsWith("https://")) return DEFAULT_JSON_URL;
+
+        const host = window.location.hostname || "";
+        if (host.endsWith(".github.io")) {
+          const owner = host.split(".")[0];
+          const pathParts = window.location.pathname.split("/").filter(Boolean);
+          const repo = pathParts.length > 0 ? pathParts[0] : `${owner}.github.io`;
+          return `https://raw.githubusercontent.com/${owner}/${repo}/state/analytics_data.json`;
+        }
+        return "";
+      }
+
+      async function loadAnalyticsData(manualRefresh) {
+        const baseUrl = resolveDataUrl();
+        const badge = document.getElementById("sourceBadge");
+        const syncEl = document.getElementById("lastSyncText");
+
+        if (!baseUrl) {
+          state.data = DEMO_DATA;
+          state.isLive = false;
+          badge.textContent = "Demo";
+          badge.className = "status-pill demo";
+          syncEl.textContent = "Preview mode • Host on GitHub Pages for live sync";
+          renderAll();
+          if (manualRefresh) showToast("Demo preview active (host on GitHub Pages for live data)");
+          return;
+        }
+
+        syncEl.textContent = "Fetching live data...";
+        try {
+          const sep = baseUrl.includes("?") ? "&" : "?";
+          const res = await fetch(`${baseUrl}${sep}t=${Date.now()}`, { cache: "no-store" });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const json = await res.json();
+          if (!json || !Array.isArray(json.reels)) throw new Error("Invalid JSON format");
+
+          state.data = json;
+          state.isLive = true;
+          badge.textContent = "Live";
+          badge.className = "status-pill live";
+          const genTime = json.generated_at ? new Date(json.generated_at).toLocaleString("en-IN", {
+            day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"
+          }) : "Just now";
+          syncEl.textContent = `Updated: ${genTime}`;
+          renderAll();
+          if (manualRefresh) showToast("Live analytics synced!");
+        } catch (err) {
+          state.data = DEMO_DATA;
+          state.isLive = false;
+          badge.textContent = "Demo";
+          badge.className = "status-pill demo";
+          syncEl.textContent = "Live JSON not found yet — showing preview";
+          renderAll();
+          if (manualRefresh) showToast("Could not load live JSON yet; showing preview.");
+        }
+      }
+
+      // ================================================================
+      // Filtering & Sorting Logic
+      // ================================================================
+      function getFilteredReels() {
+        const all = (state.data && Array.isArray(state.data.reels)) ? state.data.reels : [];
+        let list = all.filter((r) => {
+          const day = (r.day || "").slice(0, 10);
+          if (!day) return false;
+          if (state.filterStart) {
+            if (state.dateMode === "single" || !state.filterEnd) {
+              if (day !== state.filterStart) return false;
+            } else {
+              const s = state.filterStart <= state.filterEnd ? state.filterStart : state.filterEnd;
+              const e = state.filterStart <= state.filterEnd ? state.filterEnd : state.filterStart;
+              if (day < s || day > e) return false;
+            }
+          }
+          return true;
+        });
+
+        const metricVal = (reel, field) => {
+          const m = getMetricObj(reel);
+          const v = m[field];
+          return (v === null || v === undefined) ? null : Number(v);
+        };
+
+        if (state.sortBy === "latest") {
+          list.sort((a, b) => {
+            if (a.day !== b.day) return a.day < b.day ? 1 : -1;
+            return (a.reel_num || 0) - (b.reel_num || 0);
+          });
+        } else if (state.sortBy === "views_desc") {
+          list.sort((a, b) => {
+            const va = metricVal(a, "views");
+            const vb = metricVal(b, "views");
+            if (va === null && vb === null) return 0;
+            if (va === null) return 1;
+            if (vb === null) return -1;
+            return vb - va;
+          });
+        } else if (state.sortBy === "views_asc") {
+          list.sort((a, b) => {
+            const va = metricVal(a, "views");
+            const vb = metricVal(b, "views");
+            if (va === null && vb === null) return 0;
+            if (va === null) return 1;
+            if (vb === null) return -1;
+            return va - vb;
+          });
+        } else if (state.sortBy === "followers_desc") {
+          list.sort((a, b) => {
+            const fa = metricVal(a, "follower_increase");
+            const fb = metricVal(b, "follower_increase");
+            if (fa === null && fb === null) return 0;
+            if (fa === null) return 1;
+            if (fb === null) return -1;
+            return fb - fa;
+          });
+        }
+
+        return list;
+      }
+
+      // ================================================================
+      // Render KPIs + Excel-Style Table
+      // ================================================================
+      function renderKPIs(reels) {
+        let views = 0, likes = 0, comments = 0, followers = 0;
+        let hasAny = false, hasFollowers = false;
+
+        reels.forEach((r) => {
+          const m = getMetricObj(r);
+          if (m.views !== null && m.views !== undefined) { views += Number(m.views); hasAny = true; }
+          if (m.likes !== null && m.likes !== undefined) { likes += Number(m.likes); hasAny = true; }
+          if (m.comments !== null && m.comments !== undefined) { comments += Number(m.comments); hasAny = true; }
+          if (m.follower_increase !== null && m.follower_increase !== undefined) {
+            followers += Number(m.follower_increase);
+            hasFollowers = true;
+          }
+        });
+
+        const tag = state.windowKey;
+        document.getElementById("kpiWindowTag1").textContent = tag;
+        document.getElementById("kpiWindowTag2").textContent = tag;
+        document.getElementById("kpiWindowTag3").textContent = tag;
+
+        const curF = state.data && state.data.current_followers;
+        document.getElementById("kpiFollowersNow").textContent =
+          (curF !== null && curF !== undefined) ? `Total ${fmtNum(curF)}` : tag;
+
+        document.getElementById("kpiViews").textContent = hasAny ? fmtNum(views) : "--";
+        document.getElementById("kpiLikes").textContent = hasAny ? fmtNum(likes) : "--";
+        document.getElementById("kpiComments").textContent = hasAny ? fmtNum(comments) : "--";
+
+        const fEl = document.getElementById("kpiFollowers");
+        if (!hasFollowers) {
+          fEl.textContent = "--";
+          fEl.className = "kpi-value";
+        } else {
+          const sign = followers > 0 ? "+" : "";
+          fEl.textContent = `${sign}${followers.toLocaleString("en-IN")}`;
+          fEl.className = followers >= 0 ? "kpi-value positive" : "kpi-value";
+        }
+      }
+
+      function renderFollowerCell(val) {
+        if (val === null || val === undefined) {
+          return `<span class="metric-pending">--</span>`;
+        }
+        const n = Number(val);
+        if (n > 0) return `<span class="follower-badge pos">+${n}</span>`;
+        if (n < 0) return `<span class="follower-badge neg">${n}</span>`;
+        return `<span class="follower-badge zero">0</span>`;
+      }
+
+      function renderRowHtml(r) {
+        const m = getMetricObj(r);
+        const isOpen = state.expandedIds.has(r.id);
+        const dateText = r.date_display || fmtDDMMYYYY(r.day);
+        const reelLabel = r.reel_label || `#${String(r.reel_num || 1).padStart(2, "0")}`;
+
+        const vTxt = fmtNum(m.views);
+        const lTxt = fmtNum(m.likes);
+        const cTxt = fmtNum(m.comments);
+
+        const fBefore = r.followers_before !== null && r.followers_before !== undefined
+          ? Number(r.followers_before).toLocaleString("en-IN") : "--";
+        const fAfter = m.followers_after !== null && m.followers_after !== undefined
+          ? Number(m.followers_after).toLocaleString("en-IN") : "--";
+
+        return `
+          <div class="excel-grid reel-row" data-reel-id="${r.id}">
+            <div>${escapeHtml(dateText)}</div>
+            <div>${escapeHtml(reelLabel)}</div>
+            <div class="${vTxt === "--" ? "metric-pending" : ""}">${vTxt}</div>
+            <div class="${lTxt === "--" ? "metric-pending" : ""}">${lTxt}</div>
+            <div class="${cTxt === "--" ? "metric-pending" : ""}">${cTxt}</div>
+            <div>${renderFollowerCell(m.follower_increase)}</div>
+          </div>
+          <div class="reel-detail ${isOpen ? "open" : ""}" data-detail-id="${r.id}">
+            <div class="quote-box">${escapeHtml(r.line1)}<br/>${escapeHtml(r.line2)}</div>
+            <div class="detail-pills">
+              <span class="detail-pill">Slot: <strong>${escapeHtml(r.slot || "--")}</strong></span>
+              <span class="detail-pill">Status: <strong>${escapeHtml(r.status || "pending")}</strong></span>
+              <span class="detail-pill">Reach: <strong>${fmtNum(m.reach)}</strong></span>
+              <span class="detail-pill">Shares: <strong>${fmtNum(m.shares)}</strong></span>
+              <span class="detail-pill">Saved: <strong>${fmtNum(m.saved)}</strong></span>
+              <span class="detail-pill">Followers: <strong>${fBefore} → ${fAfter}</strong></span>
+            </div>
+          </div>
+        `;
+      }
+
+      function renderTable(reels) {
+        const body = document.getElementById("tableBody");
+        const countEl = document.getElementById("rowCountLabel");
+        countEl.textContent = `Showing ${reels.length} reel${reels.length === 1 ? "" : "s"} (${state.windowKey})`;
+
+        if (reels.length === 0) {
+          body.innerHTML = `
+            <div class="empty-state">
+              <h3>No reels found</h3>
+              <p>Is date filter ke liye koi reel record nahi mila.</p>
+              <button id="emptyClearBtn" class="btn-primary" type="button">Show All Dates</button>
+            </div>
+          `;
+          const btn = document.getElementById("emptyClearBtn");
+          if (btn) {
+            btn.addEventListener("click", () => {
+              state.filterStart = "";
+              state.filterEnd = "";
+              updateDateTriggerUI();
+              renderAll();
+            });
+          }
+          return;
+        }
+
+        // Default 'latest' sort: Excel-style date-wise grouped rows
+        if (state.sortBy === "latest") {
+          const groups = new Map();
+          reels.forEach((r) => {
+            if (!groups.has(r.day)) groups.set(r.day, []);
+            groups.get(r.day).push(r);
+          });
+
+          let html = "";
+          groups.forEach((items, day) => {
+            const disp = items[0].date_display || fmtDDMMYYYY(day);
+            html += `
+              <div class="date-group-row" data-group-day="${escapeHtml(day)}" title="Click to filter ${escapeHtml(disp)}">
+                <div class="date-group-left">
+                  <span>📅</span>
+                  <span>${escapeHtml(disp)}</span>
+                </div>
+                <span class="date-group-count">${items.length} Reel${items.length === 1 ? "" : "s"}</span>
+              </div>
+            `;
+            items.forEach((r) => {
+              html += renderRowHtml(r);
+            });
+          });
+          body.innerHTML = html;
+        } else {
+          // Metric sort: flat ranked Excel table across all filtered dates
+          body.innerHTML = reels.map((r) => renderRowHtml(r)).join("");
+        }
+      }
+
+      function updateDateTriggerUI() {
+        const btn = document.getElementById("openDateFilterBtn");
+        const lbl = document.getElementById("dateFilterLabel");
+        if (!state.filterStart) {
+          btn.classList.remove("filtered");
+          lbl.textContent = "All Dates";
+        } else if (state.dateMode === "range" && state.filterEnd && state.filterEnd !== state.filterStart) {
+          btn.classList.add("filtered");
+          const s = state.filterStart <= state.filterEnd ? state.filterStart : state.filterEnd;
+          const e = state.filterStart <= state.filterEnd ? state.filterEnd : state.filterStart;
+          lbl.textContent = `${fmtDDMMYYYY(s)} – ${fmtDDMMYYYY(e)}`;
+        } else {
+          btn.classList.add("filtered");
+          lbl.textContent = fmtDDMMYYYY(state.filterStart);
+        }
+      }
+
+      function renderAll() {
+        if (state.data && state.data.account) {
+          document.getElementById("accountName").textContent = state.data.account;
+        }
+        const filtered = getFilteredReels();
+        renderKPIs(filtered);
+        renderTable(filtered);
+        updateDateTriggerUI();
+      }
+
+      // ================================================================
+      // Calendar / Date Picker Modal (Strictly locked to <= 2026-12-28)
+      // ================================================================
+      const MONTH_NAMES = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"
+      ];
+
+      function getAvailableDaysSet() {
+        const set = new Set();
+        const list = (state.data && Array.isArray(state.data.reels)) ? state.data.reels : [];
+        list.forEach((r) => { if (r.day) set.add(r.day.slice(0, 10)); });
+        return set;
+      }
+
+      function renderCalendarGrid() {
+        const grid = document.getElementById("calDaysGrid");
+        const label = document.getElementById("calMonthLabel");
+        const nextBtn = document.getElementById("calNextBtn");
+
+        label.textContent = `${MONTH_NAMES[state.calMonth]} ${state.calYear}`;
+
+        // Strictly disable moving past December 2026
+        const atMaxMonth = state.calYear > MAX_YEAR || (state.calYear === MAX_YEAR && state.calMonth >= MAX_MONTH);
+        nextBtn.disabled = atMaxMonth;
+
+        const firstDay = new Date(state.calYear, state.calMonth, 1).getDay();
+        const daysInMonth = new Date(state.calYear, state.calMonth + 1, 0).getDate();
+        const avail = getAvailableDaysSet();
+
+        let s = state.draftStart;
+        let e = state.draftMode === "range" ? state.draftEnd : "";
+        if (s && e && s > e) { const tmp = s; s = e; e = tmp; }
+
+        let html = "";
+        for (let i = 0; i < firstDay; i++) {
+          html += `<div></div>`;
+        }
+
+        for (let d = 1; d <= daysInMonth; d++) {
+          const iso = `${state.calYear}-${String(state.calMonth + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+          const isFutureLocked = iso > MAX_DATE;
+          const classes = ["cal-day"];
+          if (avail.has(iso)) classes.push("has-data");
+          if (iso === s || iso === e) classes.push("selected");
+          else if (s && e && iso > s && iso < e) classes.push("in-range");
+
+          html += `<button type="button" class="${classes.join(" ")}" data-cal-iso="${iso}" ${isFutureLocked ? "disabled" : ""}>${d}</button>`;
+        }
+        grid.innerHTML = html;
+      }
+
+      function syncModalInputs() {
+        const startInput = document.getElementById("startDateInput");
+        const endInput = document.getElementById("endDateInput");
+        const endField = document.getElementById("endDateField");
+        const wrap = document.getElementById("dateInputsWrap");
+        const startLbl = document.getElementById("startDateLabel");
+
+        startInput.max = MAX_DATE;
+        endInput.max = MAX_DATE;
+        startInput.value = clampDate(state.draftStart);
+        endInput.value = clampDate(state.draftEnd);
+
+        const isRange = state.draftMode === "range";
+        document.getElementById("modeSingleBtn").classList.toggle("active", !isRange);
+        document.getElementById("modeRangeBtn").classList.toggle("active", isRange);
+        endField.style.display = isRange ? "block" : "none";
+        wrap.classList.toggle("single", !isRange);
+        startLbl.textContent = isRange ? "From Date" : "Select Date";
+        renderCalendarGrid();
+      }
+
+      function openDateModal(prefillDay) {
+        haptic("select");
+        state.draftMode = state.dateMode;
+        state.draftStart = clampDate(prefillDay || state.filterStart);
+        state.draftEnd = clampDate(prefillDay ? "" : state.filterEnd);
+        if (prefillDay) state.draftMode = "single";
+
+        const ref = state.draftStart || "2026-11-29";
+        const [ry, rm] = ref.split("-").map(Number);
+        state.calYear = Math.min(ry || 2026, MAX_YEAR);
+        state.calMonth = (state.calYear === MAX_YEAR) ? Math.min((rm || 11) - 1, MAX_MONTH) : ((rm || 11) - 1);
+
+        syncModalInputs();
+        const modal = document.getElementById("dateModal");
+        modal.classList.add("open");
+        modal.setAttribute("aria-hidden", "false");
+      }
+
+      function closeDateModal() {
+        const modal = document.getElementById("dateModal");
+        modal.classList.remove("open");
+        modal.setAttribute("aria-hidden", "true");
+      }
+
+      // ================================================================
+      // Theme Init (Telegram WebApp Theme + Manual Toggle)
+      // ================================================================
+      function applyTheme(theme) {
+        document.documentElement.setAttribute("data-theme", theme);
+        document.getElementById("themeBtn").textContent = theme === "dark" ? "☀️" : "🌙";
+      }
+
+      function initTheme() {
+        const saved = storageGet(STORAGE_THEME_KEY);
+        if (saved === "light" || saved === "dark") {
+          applyTheme(saved);
+        } else if (tg && tg.colorScheme === "light") {
+          applyTheme("light");
+        } else {
+          applyTheme("dark");
+        }
+      }
+
+      // ================================================================
+      // Event Listeners
+      // ================================================================
+      function bindEvents() {
+        // 24h / 7d toggle
+        document.querySelectorAll(".seg-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            haptic("select");
+            state.windowKey = btn.dataset.window;
+            document.querySelectorAll(".seg-btn").forEach((b) => {
+              const active = b.dataset.window === state.windowKey;
+              b.classList.toggle("active", active);
+              b.setAttribute("aria-selected", active ? "true" : "false");
+            });
+            renderAll();
+          });
+        });
+
+        // Sort pills
+        document.querySelectorAll(".sort-pill").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            haptic("select");
+            state.sortBy = btn.dataset.sort;
+            document.querySelectorAll(".sort-pill").forEach((b) => {
+              b.classList.toggle("active", b.dataset.sort === state.sortBy);
+            });
+            renderAll();
+          });
+        });
+
+        // Date filter triggers (Top pill + Excel Date column header)
+        document.getElementById("openDateFilterBtn").addEventListener("click", () => openDateModal());
+        document.getElementById("dateHeaderBtn").addEventListener("click", () => openDateModal());
+
+        // Table row expand + Date group header quick filter
+        document.getElementById("tableBody").addEventListener("click", (e) => {
+          const grp = e.target.closest(".date-group-row");
+          if (grp && grp.dataset.groupDay) {
+            openDateModal(grp.dataset.groupDay);
+            return;
+          }
+          const row = e.target.closest(".reel-row");
+          if (row && row.dataset.reelId) {
+            haptic("select");
+            const id = Number(row.dataset.reelId);
+            if (state.expandedIds.has(id)) state.expandedIds.delete(id);
+            else state.expandedIds.add(id);
+            const det = document.querySelector(`[data-detail-id="${id}"]`);
+            if (det) det.classList.toggle("open", state.expandedIds.has(id));
+          }
+        });
+
+        // Calendar modal controls
+        document.getElementById("closeDateModalBtn").addEventListener("click", closeDateModal);
+        document.getElementById("cancelDateBtn").addEventListener("click", closeDateModal);
+        document.getElementById("dateModal").addEventListener("click", (e) => {
+          if (e.target.id === "dateModal") closeDateModal();
+        });
+
+        document.getElementById("modeSingleBtn").addEventListener("click", () => {
+          state.draftMode = "single";
+          state.draftEnd = "";
+          syncModalInputs();
+        });
+
+        document.getElementById("modeRangeBtn").addEventListener("click", () => {
+          state.draftMode = "range";
+          syncModalInputs();
+        });
+
+        document.getElementById("startDateInput").addEventListener("change", (e) => {
+          const val = e.target.value;
+          if (val && val > MAX_DATE) {
+            e.target.value = MAX_DATE;
+            state.draftStart = MAX_DATE;
+            showToast("Max selectable date is 28/12/2026");
+          } else {
+            state.draftStart = val;
+          }
+          renderCalendarGrid();
+        });
+
+        document.getElementById("endDateInput").addEventListener("change", (e) => {
+          const val = e.target.value;
+          if (val && val > MAX_DATE) {
+            e.target.value = MAX_DATE;
+            state.draftEnd = MAX_DATE;
+            showToast("Max selectable date is 28/12/2026");
+          } else {
+            state.draftEnd = val;
+          }
+          renderCalendarGrid();
+        });
+
+        document.getElementById("calPrevBtn").addEventListener("click", () => {
+          state.calMonth -= 1;
+          if (state.calMonth < 0) { state.calMonth = 11; state.calYear -= 1; }
+          renderCalendarGrid();
+        });
+
+        document.getElementById("calNextBtn").addEventListener("click", () => {
+          if (state.calYear > MAX_YEAR || (state.calYear === MAX_YEAR && state.calMonth >= MAX_MONTH)) return;
+          state.calMonth += 1;
+          if (state.calMonth > 11) { state.calMonth = 0; state.calYear += 1; }
+          renderCalendarGrid();
+        });
+
+        document.getElementById("calDaysGrid").addEventListener("click", (e) => {
+          const btn = e.target.closest(".cal-day");
+          if (!btn || btn.disabled) return;
+          const iso = btn.dataset.calIso;
+          if (!iso || iso > MAX_DATE) return;
+          haptic("select");
+
+          if (state.draftMode === "single") {
+            state.draftStart = iso;
+            state.draftEnd = "";
+          } else {
+            if (!state.draftStart || (state.draftStart && state.draftEnd)) {
+              state.draftStart = iso;
+              state.draftEnd = "";
+            } else {
+              state.draftEnd = iso;
+            }
+          }
+          syncModalInputs();
+        });
+
+        // Presets
+        document.getElementById("presetTodayBtn").addEventListener("click", () => {
+          const days = Array.from(getAvailableDaysSet()).filter((d) => d <= MAX_DATE).sort();
+          const latest = days.length ? days[days.length - 1] : "2026-11-29";
+          state.draftMode = "single";
+          state.draftStart = clampDate(latest);
+          state.draftEnd = "";
+          syncModalInputs();
+        });
+
+        document.getElementById("preset7dBtn").addEventListener("click", () => {
+          const days = Array.from(getAvailableDaysSet()).filter((d) => d <= MAX_DATE).sort();
+          const endIso = clampDate(days.length ? days[days.length - 1] : "2026-11-29");
+          const endDt = new Date(endIso + "T00:00:00Z");
+          endDt.setUTCDate(endDt.getUTCDate() - 6);
+          const startIso = endDt.toISOString().slice(0, 10);
+          state.draftMode = "range";
+          state.draftStart = startIso;
+          state.draftEnd = endIso;
+          syncModalInputs();
+        });
+
+        document.getElementById("presetClearBtn").addEventListener("click", () => {
+          state.draftStart = "";
+          state.draftEnd = "";
+          syncModalInputs();
+        });
+
+        document.getElementById("applyDateBtn").addEventListener("click", () => {
+          haptic("impact");
+          state.dateMode = state.draftMode;
+          state.filterStart = clampDate(state.draftStart);
+          state.filterEnd = state.draftMode === "range" ? clampDate(state.draftEnd) : "";
+          closeDateModal();
+          renderAll();
+        });
+
+        // Header actions
+        document.getElementById("refreshBtn").addEventListener("click", () => {
+          haptic("impact");
+          loadAnalyticsData(true);
+        });
+
+        document.getElementById("themeBtn").addEventListener("click", () => {
+          haptic("select");
+          const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+          storageSet(STORAGE_THEME_KEY, next);
+          applyTheme(next);
+        });
+
+        // Settings Modal
+        const settingsModal = document.getElementById("settingsModal");
+        document.getElementById("settingsBtn").addEventListener("click", () => {
+          document.getElementById("jsonUrlInput").value = storageGet(STORAGE_URL_KEY) || resolveDataUrl();
+          settingsModal.classList.add("open");
+          settingsModal.setAttribute("aria-hidden", "false");
+        });
+
+        const closeSettings = () => {
+          settingsModal.classList.remove("open");
+          settingsModal.setAttribute("aria-hidden", "true");
+        };
+        document.getElementById("closeSettingsBtn").addEventListener("click", closeSettings);
+        settingsModal.addEventListener("click", (e) => {
+          if (e.target.id === "settingsModal") closeSettings();
+        });
+
+        document.getElementById("resetUrlBtn").addEventListener("click", () => {
+          storageSet(STORAGE_URL_KEY, null);
+          document.getElementById("jsonUrlInput").value = resolveDataUrl();
+          closeSettings();
+          loadAnalyticsData(true);
+        });
+
+        document.getElementById("saveUrlBtn").addEventListener("click", () => {
+          const url = document.getElementById("jsonUrlInput").value.trim();
+          if (url && !url.startsWith("https://")) {
+            showToast("Please enter a valid https:// URL");
+            return;
+          }
+          storageSet(STORAGE_URL_KEY, url || null);
+          closeSettings();
+          loadAnalyticsData(true);
+        });
+      }
+
+      // ================================================================
+      // Boot
+      // ================================================================
+      if (tg) {
+        try {
+          tg.ready();
+          tg.expand();
+        } catch (_) {}
+      }
+      initTheme();
+      bindEvents();
+      loadAnalyticsData(false);
+    })();
+  </script>
+</body>
+</html>
