@@ -38,32 +38,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MINI_APP_URL: ${{ secrets.MINI_APP_URL }}
           TIMEZONE: ${{ vars.TIMEZONE }}
           REEL_SLOTS: ${{ vars.REEL_SLOTS }}
           JITTER_MINUTES: ${{ vars.JITTER_MINUTES }}
-
-      - name: Save state (schedule.db)
-        if: always()
-        run: |
-          git config user.name "reels-bot"
-          git config user.email "reels-bot@users.noreply.github.com"
-          [ -f data/schedule.db ] || exit 0
-          cp data/schedule.db "$RUNNER_TEMP/schedule.db"
-          for i in 1 2 3 4; do
-            git fetch origin main
-            git reset --hard origin/main
-            mkdir -p data
-            cp "$RUNNER_TEMP/schedule.db" data/schedule.db
-            git add data/schedule.db
-            if git diff --cached --quiet; then
-              echo "State me koi badlav nahi."
-              exit 0
-            fi
-            git commit -m "state $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            if git push origin HEAD:main; then
-              exit 0
-            fi
-            echo "Push fail (koshish $i), 5 sec baad dobara..."
-            sleep 5
-          done
-          exit 1
