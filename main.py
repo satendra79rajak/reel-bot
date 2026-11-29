@@ -604,6 +604,16 @@ def fetch_followers_count(cfg, token):
         return None
 
 
+def _extract_insight_val(item):
+    vals = item.get("values") or []
+    if vals and vals[0].get("value") is not None:
+        return int(vals[0]["value"])
+    tv = item.get("total_value") or {}
+    if tv.get("value") is not None:
+        return int(tv["value"])
+    return None
+
+
 def fetch_media_metrics(cfg, token, media_id):
     out = {"views": None, "likes": None, "comments": None, "shares": None, "saved": None, "reach": None, "permalink": None}
     try:
@@ -617,35 +627,39 @@ def fetch_media_metrics(cfg, token, media_id):
     except TokenError:
         raise
     except Exception as e:
-        print(f"  (media fields fail {media_id}: {str(e)[:120]})")
+        print(f"  (media fields fail {media_id}: {str(e)[:160]})")
 
-    for metric_str in ("views,reach,saved,shares,likes,comments", "plays,reach,saved,shares"):
+    # 1. Views ko alag se fetch karo taaki kisi aur unsupported metric ki wajah se views block na ho
+    for v_metric in ("views", "plays", "ig_reels_aggregated_all_plays_count"):
         try:
-            ins = ig_request("GET", cfg, token, f"{media_id}/insights", params={"metric": metric_str})
+            ins = ig_request("GET", cfg, token, f"{media_id}/insights", params={"metric": v_metric})
             for item in ins.get("data", []):
-                name = item.get("name")
-                vals = item.get("values") or []
-                val = vals[0].get("value") if vals else item.get("total_value", {}).get("value")
-                if val is None:
-                    continue
-                val = int(val)
-                if name in ("views", "plays"):
+                val = _extract_insight_val(item)
+                if val is not None:
                     out["views"] = val
-                elif name == "reach":
-                    out["reach"] = val
-                elif name == "saved":
-                    out["saved"] = val
-                elif name == "shares":
-                    out["shares"] = val
-                elif name == "likes" and out["likes"] is None:
-                    out["likes"] = val
-                elif name == "comments" and out["comments"] is None:
-                    out["comments"] = val
-            break
+                    break
+            if out["views"] is not None:
+                break
         except TokenError:
             raise
-        except Exception:
-            continue
+        except Exception as e:
+            print(f"  (insights '{v_metric}' fail {media_id}: {str(e)[:180]})")
+
+    # 2. Secondary metrics (reach, saved, shares) alag safe call me
+    try:
+        ins = ig_request("GET", cfg, token, f"{media_id}/insights", params={"metric": "reach,saved,shares"})
+        for item in ins.get("data", []):
+            val = _extract_insight_val(item)
+            if val is None:
+                continue
+            name = item.get("name")
+            if name in ("reach", "saved", "shares"):
+                out[name] = val
+    except TokenError:
+        raise
+    except Exception as e:
+        print(f"  (insights secondary fail {media_id}: {str(e)[:180]})")
+
     return out
 
 
@@ -792,6 +806,21 @@ def track_analytics(cfg, db, dry=False):
             # Live metrics before 24h lock (so Mini App never stays stuck on '--')
             jobs.append((row, "live", age_hours))
 
+    # Non-overlapping follower window per reel:
+    # Reel #N ka gain = (Next posted reel ka followers_before) - (Reel #N ka followers_before)
+    # Sirf latest posted reel ke liye = current_followers - followers_before
+    # Isse ek hi follower change multiple reels par double-count nahi hota!
+    ordered_posted = db.execute(
+        "SELECT id, followers_before FROM reels WHERE status='done' AND followers_before IS NOT NULL "
+        "ORDER BY COALESCE(posted_at, publish_at) ASC, id ASC"
+    ).fetchall()
+    next_followers_map = {}
+    for idx, pr in enumerate(ordered_posted):
+        if idx + 1 < len(ordered_posted):
+            next_followers_map[pr["id"]] = int(ordered_posted[idx + 1]["followers_before"])
+        elif current_followers is not None:
+            next_followers_map[pr["id"]] = int(current_followers)
+
     updated = 0
     for row, mode, age_hours in jobs[:12]:
         try:
@@ -803,7 +832,8 @@ def track_analytics(cfg, db, dry=False):
             continue
 
         f_before = row["followers_before"]
-        f_gain = (current_followers - int(f_before)) if (current_followers is not None and f_before is not None) else None
+        f_after = next_followers_map.get(row["id"])
+        f_gain = (f_after - int(f_before)) if (f_after is not None and f_before is not None) else None
         vscore = calc_viral_score(m["views"], m["likes"], m["comments"], m["shares"], m["saved"], f_gain)
 
         if mode == "live":
@@ -813,7 +843,7 @@ def track_analytics(cfg, db, dry=False):
                 "permalink=COALESCE(?, permalink), updated_at=? WHERE id=?",
                 (
                     m["views"], m["likes"], m["comments"], m["shares"], m["saved"],
-                    m["reach"], current_followers, f_gain, to_iso(now), m["permalink"], to_iso(now), row["id"],
+                    m["reach"], f_after, f_gain, to_iso(now), m["permalink"], to_iso(now), row["id"],
                 ),
             )
             db.commit()
@@ -826,7 +856,7 @@ def track_analytics(cfg, db, dry=False):
                 "permalink=COALESCE(?, permalink), updated_at=? WHERE id=?",
                 (
                     m["views"], m["likes"], m["comments"], m["shares"], m["saved"],
-                    m["reach"], current_followers, f_gain, vscore, to_iso(now), m["permalink"], to_iso(now), row["id"],
+                    m["reach"], f_after, f_gain, vscore, to_iso(now), m["permalink"], to_iso(now), row["id"],
                 ),
             )
             db.commit()
@@ -837,7 +867,7 @@ def track_analytics(cfg, db, dry=False):
                 "permalink=COALESCE(?, permalink), updated_at=? WHERE id=?",
                 (
                     m["views"], m["likes"], m["comments"], m["shares"], m["saved"],
-                    m["reach"], current_followers, f_gain, vscore, to_iso(now), m["permalink"], to_iso(now), row["id"],
+                    m["reach"], f_after, f_gain, vscore, to_iso(now), m["permalink"], to_iso(now), row["id"],
                 ),
             )
             db.commit()
@@ -1359,6 +1389,21 @@ def export_analytics_json(cfg, db, out_path=None):
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     rows = db.execute("SELECT * FROM reels ORDER BY day DESC, slot ASC, id ASC").fetchall()
 
+    latest_f_raw = kv_get(db, "latest_followers_count")
+    cur_f_int = int(latest_f_raw) if latest_f_raw and latest_f_raw.isdigit() else None
+    ordered_f = db.execute(
+        "SELECT id, followers_before FROM reels WHERE status='done' AND followers_before IS NOT NULL "
+        "ORDER BY COALESCE(posted_at, publish_at) ASC, id ASC"
+    ).fetchall()
+    clean_f_gain = {}
+    clean_f_after = {}
+    for idx, pr in enumerate(ordered_f):
+        fb = int(pr["followers_before"])
+        fa = int(ordered_f[idx + 1]["followers_before"]) if (idx + 1 < len(ordered_f)) else cur_f_int
+        if fa is not None:
+            clean_f_after[pr["id"]] = fa
+            clean_f_gain[pr["id"]] = fa - fb
+
     day_counters = {}
     reels_out = []
     backup_quotes = []
@@ -1397,8 +1442,8 @@ def export_analytics_json(cfg, db, out_path=None):
                 "shares": r["shares_live"],
                 "saved": r["saved_live"],
                 "reach": r["reach_live"],
-                "followers_after": r["followers_live"],
-                "follower_increase": r["followers_gain_live"],
+                "followers_after": clean_f_after.get(r["id"], r["followers_live"]),
+                "follower_increase": clean_f_gain.get(r["id"], r["followers_gain_live"]),
                 "tracked_at": r["live_tracked_at"],
             },
             "metrics_24h": {
@@ -1408,8 +1453,8 @@ def export_analytics_json(cfg, db, out_path=None):
                 "shares": r["shares_24h"] if r["tracked_24h_at"] else r["shares_live"],
                 "saved": r["saved_24h"] if r["tracked_24h_at"] else r["saved_live"],
                 "reach": r["reach_24h"] if r["tracked_24h_at"] else r["reach_live"],
-                "followers_after": r["followers_24h"] if r["tracked_24h_at"] else r["followers_live"],
-                "follower_increase": r["followers_gain_24h"] if r["tracked_24h_at"] else r["followers_gain_live"],
+                "followers_after": clean_f_after.get(r["id"], r["followers_24h"] if r["tracked_24h_at"] else r["followers_live"]),
+                "follower_increase": clean_f_gain.get(r["id"], r["followers_gain_24h"] if r["tracked_24h_at"] else r["followers_gain_live"]),
                 "viral_score": r["viral_score_24h"],
                 "is_live_preview": not bool(r["tracked_24h_at"]) and bool(r["live_tracked_at"]),
                 "tracked_at": r["tracked_24h_at"] or r["live_tracked_at"],
