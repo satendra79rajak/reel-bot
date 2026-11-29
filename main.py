@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """
-main.py  -  @lensbysatendra  Autonomous Reels Pipeline
+main.py  -  @lensbysatendra  Autonomous Reels Pipeline (v8-analytics)
 
 Ek 'tick' me ye sab hota hai (cron / GitHub Actions har 15-30 min me chalata hai):
   1. Instagram token refresh (expiry se pehle)
   2. Agle dino ke liye quotes generate + schedule (jitter ke saath)
   3. Jo reels ka time aa gaya unhe render -> Cloudinary -> Instagram publish
-  4. Publish ke baad Cloudinary se video delete
-  5. Fail / token problem / daily summary par Telegram alert
+     (post se pehle current followers_count save hota hai)
+  4. Publish ke baad Cloudinary se video delete + Telegram alert (📊 View Analytics Web App button)
+  5. 24h aur 7d ke baad Instagram Insights (views, likes, comments, shares, saved, reach)
+     aur followers_count delta (+followers gained) fetch karke DB me save
+  6. state/analytics_data.json auto-export aur 'state' branch par push (Mini App live sync)
+  7. Fail / token problem / daily analytics summary par Telegram alert
 
 Commands:
   python main.py tick [--dry-run]     ek round chalao (cron isi ko chalata hai)
   python main.py loop                 PC par har 5 min me tick (Ctrl+C se band)
-  python main.py check                keys / token / Telegram test
+  python main.py check                keys / token / Telegram (+ Mini App button) test
   python main.py status               kitni reels pending/done + agli 8
   python main.py fill [--quotes f]    sirf schedule bharo (post nahi)
+  python main.py export               state/analytics_data.json turant export karo
 """
 import argparse
 import base64
@@ -37,8 +42,9 @@ import requests
 BASE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(BASE)
 
-VERSION = "v7-state-branch"
+VERSION = "v8-analytics"
 DB_PATH = os.path.join("state", "schedule.db")
+ANALYTICS_JSON_PATH = os.path.join("state", "analytics_data.json")
 LOCK_PATH = os.path.join("data", ".lock")
 
 DEFAULT_SLOTS = ["07:30", "09:00", "10:30", "12:00", "13:30", "15:00",
@@ -69,10 +75,12 @@ ENV_MAP = {
     "CLOUDINARY_API_SECRET": "cloudinary_api_secret",
     "GEMINI_API_KEY": "gemini_api_key",
     "TELEGRAM_BOT_TOKEN": "telegram_bot_token", "TELEGRAM_CHAT_ID": "telegram_chat_id",
+    "MINI_APP_URL": "mini_app_url",
     "TIMEZONE": "timezone", "REEL_SLOTS": "slots", "JITTER_MINUTES": "jitter_minutes",
     "MAX_LATE_MINUTES": "max_late_minutes", "DAYS_AHEAD": "days_ahead",
     "IG_API_VERSION": "api_version", "TOKEN_REFRESH_DAYS": "token_refresh_days",
     "NOTIFY_ON_POST": "notify_on_post", "IG_API_HOST": "api_host",
+    "RETENTION_DAYS": "retention_days",
 }
 
 
@@ -93,6 +101,7 @@ def load_config():
     cfg["days_ahead"] = int(cfg.get("days_ahead", 1))          # aaj + itne din aage
     cfg["token_refresh_days"] = int(cfg.get("token_refresh_days", 30))
     cfg["max_per_tick"] = int(cfg.get("max_per_tick", 4))
+    cfg["retention_days"] = int(cfg.get("retention_days", 90))
     # har successful post par Telegram message (band karna ho: NOTIFY_ON_POST=false)
     cfg["notify_on_post"] = str(cfg.get("notify_on_post", "true")).strip().lower() not in ("0", "false", "no", "off")
     slots = cfg.get("slots") or DEFAULT_SLOTS
@@ -133,8 +142,17 @@ def fmt_local(s, tz):
     return from_iso(s).astimezone(tz).strftime("%d %b %H:%M")
 
 
+def fmt_date_ddmmyyyy(day_iso):
+    """YYYY-MM-DD -> DD/MM/YYYY"""
+    try:
+        y, m, d = day_iso.split("-")
+        return f"{d}/{m}/{y}"
+    except Exception:
+        return day_iso or ""
+
+
 # =====================================================================
-# Database (SQLite)
+# Database (SQLite) + Safe v8 Analytics Migration
 # =====================================================================
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS reels(
@@ -145,10 +163,52 @@ CREATE TABLE IF NOT EXISTS reels(
   status TEXT DEFAULT 'pending',   -- pending / processing / done / failed / missed
   attempts INTEGER DEFAULT 0,
   container_id TEXT, media_id TEXT, error TEXT, updated_at TEXT,
+  posted_at TEXT,
+  followers_before INTEGER,
+  views_24h INTEGER, likes_24h INTEGER, comments_24h INTEGER,
+  shares_24h INTEGER, saved_24h INTEGER, reach_24h INTEGER,
+  followers_24h INTEGER, followers_gain_24h INTEGER, tracked_24h_at TEXT,
+  views_7d INTEGER, likes_7d INTEGER, comments_7d INTEGER,
+  shares_7d INTEGER, saved_7d INTEGER, reach_7d INTEGER,
+  followers_7d INTEGER, followers_gain_7d INTEGER, tracked_7d_at TEXT,
   UNIQUE(day, slot)
 );
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
 """
+
+ANALYTICS_COLUMNS = [
+    ("posted_at", "TEXT"),
+    ("followers_before", "INTEGER"),
+    ("views_24h", "INTEGER"),
+    ("likes_24h", "INTEGER"),
+    ("comments_24h", "INTEGER"),
+    ("shares_24h", "INTEGER"),
+    ("saved_24h", "INTEGER"),
+    ("reach_24h", "INTEGER"),
+    ("followers_24h", "INTEGER"),
+    ("followers_gain_24h", "INTEGER"),
+    ("tracked_24h_at", "TEXT"),
+    ("views_7d", "INTEGER"),
+    ("likes_7d", "INTEGER"),
+    ("comments_7d", "INTEGER"),
+    ("shares_7d", "INTEGER"),
+    ("saved_7d", "INTEGER"),
+    ("reach_7d", "INTEGER"),
+    ("followers_7d", "INTEGER"),
+    ("followers_gain_7d", "INTEGER"),
+    ("tracked_7d_at", "TEXT"),
+]
+
+
+def _migrate_db(db):
+    existing = {r["name"] for r in db.execute("PRAGMA table_info(reels)").fetchall()}
+    added = False
+    for col, col_type in ANALYTICS_COLUMNS:
+        if col not in existing:
+            db.execute(f"ALTER TABLE reels ADD COLUMN {col} {col_type}")
+            added = True
+    if added:
+        db.commit()
 
 
 def open_db(path=None):
@@ -157,6 +217,7 @@ def open_db(path=None):
     db = sqlite3.connect(path, timeout=30)
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
+    _migrate_db(db)
     return db
 
 
@@ -182,17 +243,30 @@ def set_status(db, rid, status, **fields):
 
 
 # =====================================================================
-# Telegram alerts
+# Telegram alerts + Inline Web App Button (📊 View Analytics)
 # =====================================================================
-def notify(cfg, text):
+def notify(cfg, text, attach_analytics_btn=False):
     text = f"{text}\n(main.py {VERSION})"
     print("[ALERT]", text)
     tok, chat = cfg.get("telegram_bot_token"), cfg.get("telegram_chat_id")
     if not tok or not chat:
         return
+    payload = {
+        "chat_id": chat,
+        "text": text[:4000],
+    }
+    mini_url = (cfg.get("mini_app_url") or "").strip()
+    if attach_analytics_btn and mini_url.startswith("https://"):
+        payload["reply_markup"] = {
+            "inline_keyboard": [[
+                {"text": "📊 View Analytics", "web_app": {"url": mini_url}}
+            ]]
+        }
     try:
-        requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
-                      data={"chat_id": chat, "text": text[:4000]}, timeout=20)
+        r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
+                          json=payload, timeout=20)
+        if r.status_code >= 400:
+            print("  (Telegram API error:", r.text[:200], ")")
     except Exception as e:
         print("  (Telegram bhejne me error:", str(e)[:100], ")")
 
@@ -279,7 +353,7 @@ def maybe_refresh_token(cfg, db, dry=False):
 
 
 # =====================================================================
-# Instagram + Cloudinary
+# Instagram + Cloudinary + Analytics API Helpers
 # =====================================================================
 def ig_request(method, cfg, token, path, **kw):
     url = f"https://{cfg.get('_host', 'graph.instagram.com')}/{cfg['api_version']}/{path}"
@@ -294,6 +368,159 @@ def ig_request(method, cfg, token, path, **kw):
             raise TokenError(json.dumps(err)[:300])
         raise RuntimeError(f"Instagram error: {json.dumps(err)[:400]}")
     return data
+
+
+def fetch_followers_count(cfg, token):
+    """Account ka current followers_count fetch karo (/{ig-user-id}?fields=followers_count)."""
+    ig_id = cfg.get("ig_user_id") or "me"
+    try:
+        data = ig_request("GET", cfg, token, f"{ig_id}", params={"fields": "followers_count"})
+        val = data.get("followers_count")
+        return int(val) if val is not None else None
+    except TokenError:
+        raise
+    except Exception as e:
+        print("  (followers_count fetch fail:", str(e)[:120], ")")
+        return None
+
+
+def fetch_media_metrics(cfg, token, media_id):
+    """Ek published Reel ke views, likes, comments, shares, saved, reach fetch karo."""
+    out = {
+        "views": None,
+        "likes": None,
+        "comments": None,
+        "shares": None,
+        "saved": None,
+        "reach": None,
+    }
+    # 1. Basic media object se like_count aur comments_count (sabse reliable)
+    try:
+        m = ig_request("GET", cfg, token, f"{media_id}",
+                       params={"fields": "like_count,comments_count"})
+        if m.get("like_count") is not None:
+            out["likes"] = int(m["like_count"])
+        if m.get("comments_count") is not None:
+            out["comments"] = int(m["comments_count"])
+    except TokenError:
+        raise
+    except Exception as e:
+        print(f"  (media fields fail {media_id}: {str(e)[:120]})")
+
+    # 2. Insights endpoint (v22+ me 'views', purane endpoints me fallback 'plays')
+    metric_sets = [
+        "views,reach,saved,shares,likes,comments",
+        "plays,reach,saved,shares",
+    ]
+    for metric_str in metric_sets:
+        try:
+            ins = ig_request("GET", cfg, token, f"{media_id}/insights",
+                             params={"metric": metric_str})
+            for item in ins.get("data", []):
+                name = item.get("name")
+                vals = item.get("values") or []
+                val = vals[0].get("value") if vals else item.get("total_value", {}).get("value")
+                if val is None:
+                    continue
+                val = int(val)
+                if name in ("views", "plays"):
+                    out["views"] = val
+                elif name == "reach":
+                    out["reach"] = val
+                elif name == "saved":
+                    out["saved"] = val
+                elif name == "shares":
+                    out["shares"] = val
+                elif name == "likes" and out["likes"] is None:
+                    out["likes"] = val
+                elif name == "comments" and out["comments"] is None:
+                    out["comments"] = val
+            break
+        except TokenError:
+            raise
+        except Exception as e:
+            print(f"  (insights '{metric_str}' fail {media_id}: {str(e)[:120]})")
+            continue
+
+    return out
+
+
+def track_analytics(cfg, db, dry=False):
+    """24h aur 7d purani posted reels ke metrics + followers_count delta update karo."""
+    if dry:
+        return 0
+    now = utcnow()
+    rows = db.execute(
+        "SELECT * FROM reels WHERE status='done' AND media_id IS NOT NULL "
+        "AND media_id != '' AND media_id != 'already-published' "
+        "AND (tracked_24h_at IS NULL OR tracked_7d_at IS NULL) "
+        "ORDER BY publish_at ASC"
+    ).fetchall()
+
+    due_jobs = []  # (row, window_key)
+    for row in rows:
+        ref_ts = row["posted_at"] or row["publish_at"]
+        if not ref_ts:
+            continue
+        age_hours = (now - from_iso(ref_ts)).total_seconds() / 3600.0
+        if row["tracked_24h_at"] is None and age_hours >= 24.0:
+            due_jobs.append((row, "24h"))
+        if row["tracked_7d_at"] is None and age_hours >= 168.0:
+            due_jobs.append((row, "7d"))
+
+    token = current_token(cfg, db)
+    current_followers = fetch_followers_count(cfg, token)
+    if current_followers is not None:
+        kv_set(db, "latest_followers_count", str(current_followers))
+        kv_set(db, "latest_followers_at", to_iso(now))
+
+    if not due_jobs:
+        return 0
+
+    updated = 0
+    for row, window in due_jobs[:10]:  # ek tick me max 10 reels track (rate-limit safe)
+        try:
+            metrics = fetch_media_metrics(cfg, token, row["media_id"])
+        except TokenError:
+            raise
+        except Exception as e:
+            print(f"  (analytics skip #{row['id']} {window}: {str(e)[:120]})")
+            continue
+
+        f_before = row["followers_before"]
+        f_gain = None
+        if current_followers is not None and f_before is not None:
+            f_gain = current_followers - int(f_before)
+
+        if window == "24h":
+            db.execute(
+                "UPDATE reels SET views_24h=?, likes_24h=?, comments_24h=?, "
+                "shares_24h=?, saved_24h=?, reach_24h=?, followers_24h=?, "
+                "followers_gain_24h=?, tracked_24h_at=?, updated_at=? WHERE id=?",
+                (
+                    metrics["views"], metrics["likes"], metrics["comments"],
+                    metrics["shares"], metrics["saved"], metrics["reach"],
+                    current_followers, f_gain, to_iso(now), to_iso(now), row["id"],
+                ),
+            )
+        else:
+            db.execute(
+                "UPDATE reels SET views_7d=?, likes_7d=?, comments_7d=?, "
+                "shares_7d=?, saved_7d=?, reach_7d=?, followers_7d=?, "
+                "followers_gain_7d=?, tracked_7d_at=?, updated_at=? WHERE id=?",
+                (
+                    metrics["views"], metrics["likes"], metrics["comments"],
+                    metrics["shares"], metrics["saved"], metrics["reach"],
+                    current_followers, f_gain, to_iso(now), to_iso(now), row["id"],
+                ),
+            )
+        db.commit()
+        updated += 1
+        print(
+            f"ANALYTICS [{window}] #{row['id']}: views={metrics['views']} "
+            f"likes={metrics['likes']} comments={metrics['comments']} followers_gain={f_gain}"
+        )
+    return updated
 
 
 def _sign(params, secret):
@@ -487,6 +714,7 @@ def publish_due(cfg, db, dry=False):
             if not dry:
                 set_status(db, row["id"], "missed", error="bahut late (tick/PC band tha)")
                 notify(cfg, f"Reel {label} miss ho gayi (bahut late). Skip kar di.")
+                export_analytics_json(cfg, db)
                 state_push()
             continue
         if dry:
@@ -496,17 +724,36 @@ def publish_due(cfg, db, dry=False):
             print("Is tick ka limit poora, baaki agle tick me.")
             break
 
+        # Post karne se pehle current followers_count record karo
+        followers_before = fetch_followers_count(cfg, token)
+        if followers_before is not None:
+            kv_set(db, "latest_followers_count", str(followers_before))
+            kv_set(db, "latest_followers_at", to_iso(utcnow()))
+
         last_err = None
         for attempt in range(1, 4):                       # 3 retries + exponential backoff
             set_status(db, row["id"], "processing", attempts=row["attempts"] + attempt)
             try:
                 fresh = db.execute("SELECT * FROM reels WHERE id=?", (row["id"],)).fetchone()
                 media = post_reel(cfg, db, token, fresh)
-                set_status(db, row["id"], "done", media_id=str(media), error="")
-                print(f"DONE: {label} -> {media}")
-                state_push()                                  # turant save, taaki dobara post na ho
+                posted_ts = to_iso(utcnow())
+                set_status(
+                    db, row["id"], "done",
+                    media_id=str(media),
+                    error="",
+                    posted_at=posted_ts,
+                    followers_before=followers_before,
+                )
+                print(f"DONE: {label} -> {media} (followers_before={followers_before})")
+                export_analytics_json(cfg, db)
+                state_push()                              # turant save, taaki dobara post na ho
                 if cfg.get("notify_on_post", True):
-                    notify(cfg, f"Posted \u2705 {label}\n{row['line1']} / {row['line2']}")
+                    f_line = f"\nFollowers before post: {followers_before:,}" if followers_before is not None else ""
+                    notify(
+                        cfg,
+                        f"Posted \u2705 {label}\n{row['line1']} / {row['line2']}{f_line}",
+                        attach_analytics_btn=True,
+                    )
                 posted += 1
                 last_err = None
                 break
@@ -536,6 +783,114 @@ def publish_due(cfg, db, dry=False):
 
 
 # =====================================================================
+# Analytics JSON Export (Mini App zero-cost live data sync)
+# =====================================================================
+def export_analytics_json(cfg, db, out_path=None):
+    """schedule.db se lightweight analytics_data.json banao (state branch par sync hota hai)."""
+    out_path = out_path or ANALYTICS_JSON_PATH
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+
+    rows = db.execute(
+        "SELECT * FROM reels ORDER BY day DESC, slot ASC, id ASC"
+    ).fetchall()
+
+    # Har din ki reels ko #01, #02, #03... assign karo
+    day_counters = {}
+    reels_out = []
+
+    tot_24h = {"views": 0, "likes": 0, "comments": 0, "followers_gain": 0, "tracked": 0}
+    tot_7d = {"views": 0, "likes": 0, "comments": 0, "followers_gain": 0, "tracked": 0}
+    posted_count = 0
+
+    for r in rows:
+        day = r["day"] or ""
+        day_counters[day] = day_counters.get(day, 0) + 1
+        rnum = day_counters[day]
+        if r["status"] == "done":
+            posted_count += 1
+
+        if r["tracked_24h_at"]:
+            tot_24h["tracked"] += 1
+            tot_24h["views"] += r["views_24h"] or 0
+            tot_24h["likes"] += r["likes_24h"] or 0
+            tot_24h["comments"] += r["comments_24h"] or 0
+            tot_24h["followers_gain"] += r["followers_gain_24h"] or 0
+
+        if r["tracked_7d_at"]:
+            tot_7d["tracked"] += 1
+            tot_7d["views"] += r["views_7d"] or 0
+            tot_7d["likes"] += r["likes_7d"] or 0
+            tot_7d["comments"] += r["comments_7d"] or 0
+            tot_7d["followers_gain"] += r["followers_gain_7d"] or 0
+
+        reels_out.append({
+            "id": r["id"],
+            "day": day,
+            "date_display": fmt_date_ddmmyyyy(day),
+            "slot": r["slot"] or "",
+            "reel_num": rnum,
+            "reel_label": f"#{rnum:02d}",
+            "line1": r["line1"] or "",
+            "line2": r["line2"] or "",
+            "status": r["status"] or "pending",
+            "media_id": r["media_id"],
+            "publish_at": r["publish_at"],
+            "posted_at": r["posted_at"],
+            "followers_before": r["followers_before"],
+            "metrics_24h": {
+                "views": r["views_24h"],
+                "likes": r["likes_24h"],
+                "comments": r["comments_24h"],
+                "shares": r["shares_24h"],
+                "saved": r["saved_24h"],
+                "reach": r["reach_24h"],
+                "followers_after": r["followers_24h"],
+                "follower_increase": r["followers_gain_24h"],
+                "tracked_at": r["tracked_24h_at"],
+            },
+            "metrics_7d": {
+                "views": r["views_7d"],
+                "likes": r["likes_7d"],
+                "comments": r["comments_7d"],
+                "shares": r["shares_7d"],
+                "saved": r["saved_7d"],
+                "reach": r["reach_7d"],
+                "followers_after": r["followers_7d"],
+                "follower_increase": r["followers_gain_7d"],
+                "tracked_at": r["tracked_7d_at"],
+            },
+        })
+
+    latest_f = kv_get(db, "latest_followers_count")
+    payload = {
+        "version": VERSION,
+        "account": "@lensbysatendra",
+        "timezone": cfg.get("timezone", "Asia/Kolkata"),
+        "generated_at": to_iso(utcnow()),
+        "current_followers": int(latest_f) if latest_f and latest_f.isdigit() else None,
+        "summary": {
+            "total_reels": len(reels_out),
+            "posted_reels": posted_count,
+            "tracked_24h": tot_24h["tracked"],
+            "tracked_7d": tot_7d["tracked"],
+            "total_views_24h": tot_24h["views"],
+            "total_likes_24h": tot_24h["likes"],
+            "total_comments_24h": tot_24h["comments"],
+            "total_followers_gain_24h": tot_24h["followers_gain"],
+            "total_views_7d": tot_7d["views"],
+            "total_likes_7d": tot_7d["likes"],
+            "total_comments_7d": tot_7d["comments"],
+            "total_followers_gain_7d": tot_7d["followers_gain"],
+        },
+        "reels": reels_out,
+    }
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"Analytics JSON export hua: {out_path} ({len(reels_out)} reels)")
+    return out_path
+
+
+# =====================================================================
 # Daily summary + cleanup
 # =====================================================================
 def daily_summary(cfg, db):
@@ -548,23 +903,48 @@ def daily_summary(cfg, db):
         "SELECT status, COUNT(*) n FROM reels WHERE day=? GROUP BY status", (today,))}
     tomorrow = (local.date() + dt.timedelta(days=1)).isoformat()
     nxt = db.execute("SELECT COUNT(*) n FROM reels WHERE day=? AND status='pending'", (tomorrow,)).fetchone()["n"]
-    notify(cfg, f"Aaj ka summary ({today}):\nPost hui: {c.get('done', 0)}  |  Fail: {c.get('failed', 0)}  |  "
-                f"Miss: {c.get('missed', 0)}\nKal ke liye schedule: {nxt} reels")
+
+    # Pichle 24h me tracked hui reels ka quick snapshot
+    cutoff_24h = to_iso(utcnow() - dt.timedelta(hours=24))
+    agg = db.execute(
+        "SELECT COUNT(*) n, COALESCE(SUM(views_24h),0) v, COALESCE(SUM(likes_24h),0) l, "
+        "COALESCE(SUM(comments_24h),0) cm, COALESCE(SUM(followers_gain_24h),0) fg "
+        "FROM reels WHERE tracked_24h_at >= ?", (cutoff_24h,)
+    ).fetchone()
+
+    analytics_line = ""
+    if agg and agg["n"] > 0:
+        fg_sign = "+" if agg["fg"] >= 0 else ""
+        analytics_line = (
+            f"\n\n📊 24h Analytics ({agg['n']} reels tracked):"
+            f"\nViews: {agg['v']:,}  |  Likes: {agg['l']:,}  |  Comments: {agg['cm']:,}"
+            f"\nFollowers Gained: {fg_sign}{agg['fg']}"
+        )
+
+    latest_f = kv_get(db, "latest_followers_count")
+    f_now = f"\nCurrent Followers: {int(latest_f):,}" if latest_f and latest_f.isdigit() else ""
+
+    notify(
+        cfg,
+        f"Aaj ka summary ({fmt_date_ddmmyyyy(today)}):\n"
+        f"Post hui: {c.get('done', 0)}  |  Fail: {c.get('failed', 0)}  |  Miss: {c.get('missed', 0)}\n"
+        f"Kal ke liye schedule: {nxt} reels{analytics_line}{f_now}",
+        attach_analytics_btn=True,
+    )
     kv_set(db, "summary_day", today)
 
 
-def prune(db):
-    cutoff = to_iso(utcnow() - dt.timedelta(days=30))
+def prune(db, retention_days=90):
+    cutoff = to_iso(utcnow() - dt.timedelta(days=retention_days))
     n = db.execute("DELETE FROM reels WHERE status IN ('done','missed','failed') AND publish_at<?",
                    (cutoff,)).rowcount
     db.commit()
     if n:
-        print(f"{n} purani rows saaf.")
-
+        print(f"{n} purani rows saaf ({retention_days}+ din purani).")
 
 
 # =====================================================================
-# State sync: schedule.db ko alag 'state' branch me rakhte hain
+# State sync: schedule.db + analytics_data.json ko 'state' branch me rakhte hain
 # (main branch se alag, isliye tumhare file upload se kabhi conflict nahi hota)
 # =====================================================================
 STATE_BRANCH = "state"
@@ -594,13 +974,22 @@ def state_pull():
 
 
 def state_push():
-    """DB ko 'state' branch par save karo (sirf 1 commit rakhte hain, history badhti nahi)."""
+    """DB aur analytics_data.json ko 'state' branch par save karo (sirf 1 commit rakhte hain)."""
     if not in_actions() or not os.path.exists(DB_PATH):
         return True
     err = b""
     for _ in range(3):
-        blob = _git("hash-object", "-w", DB_PATH).stdout.decode().strip()
-        tree = _git("mktree", input=f"100644 blob {blob}\tschedule.db\n".encode()).stdout.decode().strip()
+        entries = []
+        blob_db = _git("hash-object", "-w", DB_PATH).stdout.decode().strip()
+        if blob_db:
+            entries.append(("schedule.db", f"100644 blob {blob_db}\tschedule.db"))
+        if os.path.exists(ANALYTICS_JSON_PATH):
+            blob_json = _git("hash-object", "-w", ANALYTICS_JSON_PATH).stdout.decode().strip()
+            if blob_json:
+                entries.append(("analytics_data.json", f"100644 blob {blob_json}\tanalytics_data.json"))
+        entries.sort(key=lambda x: x[0])
+        tree_input = ("\n".join(e[1] for e in entries) + "\n").encode()
+        tree = _git("mktree", input=tree_input).stdout.decode().strip()
         c = _git("-c", "user.name=reels-bot", "-c", "user.email=reels-bot@users.noreply.github.com",
                  "commit-tree", tree, "-m", f"state {to_iso(utcnow())}")
         commit = c.stdout.decode().strip()
@@ -612,6 +1001,7 @@ def state_push():
         time.sleep(3)
     print("STATE SAVE FAIL:", err.decode(errors="ignore")[-300:])
     return False
+
 
 # =====================================================================
 # Lock (do tick ek saath na chalein)
@@ -657,8 +1047,15 @@ def run_tick(cfg, quotes_file=None, dry=False):
             notify(cfg, f"Quotes generate nahi hue: {str(e)[:250]}")
         publish_due(cfg, db, dry)
         if not dry:
+            try:
+                track_analytics(cfg, db, dry=False)
+            except TokenError as e:
+                print(f"ANALYTICS TOKEN ERROR: {e}")
+            except Exception as e:
+                print(f"Analytics tracking error: {str(e)[:200]}")
             daily_summary(cfg, db)
-            prune(db)
+            prune(db, cfg["retention_days"])
+            export_analytics_json(cfg, db)
     finally:
         db.close()
     if not dry and not state_push():
@@ -695,6 +1092,14 @@ def cmd_fill(args):
     require(cfg, ["cloudinary_api_secret"])
     db = open_db()
     fill_schedule(cfg, db, args.quotes)
+    export_analytics_json(cfg, db)
+    db.close()
+
+
+def cmd_export(args):
+    cfg = load_config()
+    db = open_db()
+    export_analytics_json(cfg, db)
     db.close()
 
 
@@ -717,7 +1122,8 @@ def cmd_check(args):
     cfg = load_config()
     print("Settings:")
     for k in ["ig_access_token", "ig_user_id", "cloudinary_cloud_name", "cloudinary_api_key",
-              "cloudinary_api_secret", "gemini_api_key", "telegram_bot_token", "telegram_chat_id"]:
+              "cloudinary_api_secret", "gemini_api_key", "telegram_bot_token",
+              "telegram_chat_id", "mini_app_url"]:
         print(f"  {k:24s} {'OK' if cfg.get(k) else 'khali'}")
     if not cfg.get("gemini_api_key") and not os.path.exists("api_key.txt"):
         print("  (Gemini key nahi mili: GEMINI_API_KEY ya api_key.txt chahiye)")
@@ -726,21 +1132,24 @@ def cmd_check(args):
     token = current_token(cfg, db)
     me = ig_request("GET", cfg, token, "me", params={"fields": "user_id,username"})
     print("Instagram connected:", me)
+    f_cnt = fetch_followers_count(cfg, token)
+    print("Current followers_count:", f_cnt)
     lim = ig_request("GET", cfg, token, f"{cfg.get('ig_user_id') or me.get('user_id')}/content_publishing_limit",
                      params={"fields": "quota_usage,config"})
     print("Publishing limit:", lim)
     db.close()
     if cfg.get("telegram_bot_token"):
-        notify(cfg, "Test: Telegram alerts sahi se chal rahe hain.")
+        notify(cfg, "Test: Telegram alerts + Mini App button sahi se chal rahe hain.", attach_analytics_btn=True)
 
 
 def main():
-    p = argparse.ArgumentParser(description="Autonomous Instagram reels pipeline")
+    p = argparse.ArgumentParser(description="Autonomous Instagram reels pipeline (v8-analytics)")
     sub = p.add_subparsers(dest="cmd")
     t = sub.add_parser("tick");   t.add_argument("--dry-run", action="store_true"); t.add_argument("--quotes")
     t.set_defaults(fn=cmd_tick)
     sub.add_parser("loop").set_defaults(fn=cmd_loop)
     f = sub.add_parser("fill");   f.add_argument("--quotes"); f.set_defaults(fn=cmd_fill)
+    sub.add_parser("export").set_defaults(fn=cmd_export)
     sub.add_parser("status").set_defaults(fn=cmd_status)
     sub.add_parser("check").set_defaults(fn=cmd_check)
     args = p.parse_args()
