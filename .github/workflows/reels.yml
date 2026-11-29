@@ -39,6 +39,10 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           MINI_APP_URL: ${{ secrets.MINI_APP_URL }}
+          TELEGRAM_BOT_USERNAME: ${{ vars.TELEGRAM_BOT_USERNAME }}
+          GOOGLE_SHEET_CSV_URL: ${{ secrets.GOOGLE_SHEET_CSV_URL }}
+          GOOGLE_SHEET_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEET_WEBHOOK_URL }}
           TIMEZONE: ${{ vars.TIMEZONE }}
           REEL_SLOTS: ${{ vars.REEL_SLOTS }}
           JITTER_MINUTES: ${{ vars.JITTER_MINUTES }}
+          EARLY_VIRAL_VIEWS: ${{ vars.EARLY_VIRAL_VIEWS }}
