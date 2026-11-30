@@ -1,6 +1,0 @@
-requests
-pillow
-imageio-ffmpeg
-google-genai
-cryptography
-tzdata
