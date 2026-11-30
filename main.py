@@ -576,8 +576,18 @@ def maybe_refresh_token(cfg, db, dry=False):
 # =====================================================================
 # Instagram + Cloudinary + Analytics + Story + Comments API
 # =====================================================================
-def ig_request(method, cfg, token, path, **kw):
-    url = f"https://{cfg.get('_host', 'graph.instagram.com')}/{cfg['api_version']}/{path}"
+class IgApiError(RuntimeError):
+    def __init__(self, message, code=None, subcode=None):
+        super().__init__(message)
+        self.code = code
+        self.subcode = subcode
+
+
+def ig_request(method, cfg, token, path, api_version=None, **kw):
+    host = cfg.get("_host", "graph.instagram.com")
+    ver = cfg["api_version"] if api_version is None else api_version
+    prefix = f"{ver}/" if ver else ""
+    url = f"https://{host}/{prefix}{path}"
     r = requests.request(method, url, headers={"Authorization": f"Bearer {token}"}, timeout=60, **kw)
     try:
         data = r.json()
@@ -585,9 +595,13 @@ def ig_request(method, cfg, token, path, **kw):
         raise RuntimeError(f"Instagram bad response: {r.text[:300]}")
     if r.status_code >= 400 or "error" in data:
         err = data.get("error", data)
-        if isinstance(err, dict) and err.get("code") == 190:
-            raise TokenError(json.dumps(err)[:300])
-        raise RuntimeError(f"Instagram error: {json.dumps(err)[:400]}")
+        if isinstance(err, dict):
+            code = err.get("code")
+            subcode = err.get("error_subcode")
+            if code == 190:
+                raise TokenError(json.dumps(err)[:300])
+            raise IgApiError(f"Instagram error: {json.dumps(err)[:400]}", code=code, subcode=subcode)
+        raise IgApiError(f"Instagram error: {json.dumps(err)[:400]}")
     return data
 
 
@@ -604,18 +618,64 @@ def fetch_followers_count(cfg, token):
         return None
 
 
-def _extract_insight_val(item):
-    vals = item.get("values") or []
-    if vals and vals[0].get("value") is not None:
-        return int(vals[0]["value"])
-    tv = item.get("total_value") or {}
-    if tv.get("value") is not None:
-        return int(tv["value"])
+def _to_int(val):
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return int(val)
+    if isinstance(val, str):
+        s = val.strip()
+        if s:
+            try:
+                return int(float(s))
+            except ValueError:
+                return None
+    if isinstance(val, dict):
+        if "value" in val:
+            return _to_int(val["value"])
+        nums = [_to_int(v) for v in val.values()]
+        nums = [n for n in nums if n is not None]
+        return sum(nums) if nums else None
     return None
 
 
+def _extract_insight_val(item):
+    for entry in item.get("values") or []:
+        if isinstance(entry, dict):
+            v = _to_int(entry.get("value"))
+            if v is not None:
+                return v
+    tv = item.get("total_value") or {}
+    if isinstance(tv, dict):
+        v = _to_int(tv.get("value"))
+        if v is not None:
+            return v
+        bds = tv.get("breakdowns") or []
+        total, found = 0, False
+        for bd in bds:
+            for res in (bd.get("results") or []):
+                rv = _to_int(res.get("value"))
+                if rv is not None:
+                    total += rv
+                    found = True
+        if found:
+            return total
+    return _to_int(item.get("value"))
+
+
+def _is_permission_error(err):
+    if isinstance(err, IgApiError) and err.code in (10, 200):
+        return True
+    msg = str(err).lower()
+    return any(k in msg for k in ("permission", "manage_insights", "capability", "advanced access"))
+
+
 def fetch_media_metrics(cfg, token, media_id):
-    out = {"views": None, "likes": None, "comments": None, "shares": None, "saved": None, "reach": None, "permalink": None}
+    out = {
+        "views": None, "likes": None, "comments": None,
+        "shares": None, "saved": None, "reach": None,
+        "permalink": None, "insights_error": None,
+    }
     try:
         m = ig_request("GET", cfg, token, f"{media_id}", params={"fields": "like_count,comments_count,permalink"})
         if m.get("like_count") is not None:
@@ -629,37 +689,92 @@ def fetch_media_metrics(cfg, token, media_id):
     except Exception as e:
         print(f"  (media fields fail {media_id}: {str(e)[:160]})")
 
-    # 1. Views ko alag se fetch karo taaki kisi aur unsupported metric ki wajah se views block na ho
-    for v_metric in ("views", "plays", "ig_reels_aggregated_all_plays_count"):
+    cur_ver = cfg["api_version"]
+    host = cfg.get("_host", "graph.instagram.com")
+    # 1. Views: try modern 'views' first, then period/version fallbacks and legacy Reel play metrics
+    candidates = [
+        (cur_ver, "views", {}),
+        (cur_ver, "views", {"period": "lifetime"}),
+    ]
+    if cur_ver != "v22.0":
+        candidates.append(("v22.0", "views", {}))
+    if host == "graph.instagram.com":
+        candidates.append(("", "views", {}))
+    candidates.extend([
+        (cur_ver, "plays", {}),
+        ("v21.0", "plays", {}),
+        ("v21.0", "ig_reels_aggregated_all_plays_count", {}),
+    ])
+    seen_attempts = set()
+    views_err = None
+    perm_blocked = False
+    for api_ver, v_metric, extra in candidates:
+        key = (api_ver, v_metric, tuple(sorted(extra.items())))
+        if key in seen_attempts:
+            continue
+        seen_attempts.add(key)
         try:
-            ins = ig_request("GET", cfg, token, f"{media_id}/insights", params={"metric": v_metric})
+            params = {"metric": v_metric, **extra}
+            ins = ig_request("GET", cfg, token, f"{media_id}/insights", api_version=api_ver, params=params)
             for item in ins.get("data", []):
                 val = _extract_insight_val(item)
                 if val is not None:
                     out["views"] = val
                     break
             if out["views"] is not None:
+                views_err = None
                 break
         except TokenError:
             raise
         except Exception as e:
-            print(f"  (insights '{v_metric}' fail {media_id}: {str(e)[:180]})")
+            if views_err is None:
+                views_err = str(e)[:260]
+            print(f"  (insights '{v_metric}'@{api_ver or 'unver'} fail {media_id}: {str(e)[:180]})")
+            if _is_permission_error(e):
+                perm_blocked = True
+                break
 
-    # 2. Secondary metrics (reach, saved, shares) alag safe call me
-    try:
-        ins = ig_request("GET", cfg, token, f"{media_id}/insights", params={"metric": "reach,saved,shares"})
-        for item in ins.get("data", []):
-            val = _extract_insight_val(item)
-            if val is None:
-                continue
-            name = item.get("name")
-            if name in ("reach", "saved", "shares"):
-                out[name] = val
-    except TokenError:
-        raise
-    except Exception as e:
-        print(f"  (insights secondary fail {media_id}: {str(e)[:180]})")
+    # Last-resort fallback: check media node's view_count if insights yielded nothing
+    if out["views"] is None and not perm_blocked:
+        try:
+            mv = ig_request("GET", cfg, token, f"{media_id}", params={"fields": "view_count"})
+            vc = _to_int(mv.get("view_count"))
+            if vc is not None:
+                out["views"] = vc
+                views_err = None
+        except TokenError:
+            raise
+        except Exception:
+            pass
 
+    # 2. Secondary metrics (reach, saved, shares): combined first, then per-metric fallback
+    if not perm_blocked:
+        try:
+            ins = ig_request("GET", cfg, token, f"{media_id}/insights", params={"metric": "reach,saved,shares"})
+            for item in ins.get("data", []):
+                val = _extract_insight_val(item)
+                if val is not None and item.get("name") in ("reach", "saved", "shares"):
+                    out[item["name"]] = val
+        except TokenError:
+            raise
+        except Exception as e:
+            print(f"  (insights secondary fail {media_id}: {str(e)[:180]})")
+            if not _is_permission_error(e):
+                for s_metric in ("reach", "saved", "shares"):
+                    try:
+                        ins = ig_request("GET", cfg, token, f"{media_id}/insights", params={"metric": s_metric})
+                        for item in ins.get("data", []):
+                            val = _extract_insight_val(item)
+                            if val is not None:
+                                out[s_metric] = val
+                                break
+                    except TokenError:
+                        raise
+                    except Exception:
+                        pass
+
+    if out["views"] is None and views_err:
+        out["insights_error"] = views_err
     return out
 
 
@@ -706,11 +821,13 @@ def auto_reply_comments(cfg, db, dry=False):
         if replied >= 6:
             break
         try:
-            data = ig_request("GET", cfg, token, f"{r['media_id']}/comments", params={"fields": "id,text,username"})
+            data = ig_request("GET", cfg, token, f"{r['media_id']}/comments", params={"fields": "id,text,username,from"})
             for c in data.get("data", []):
                 cid = str(c.get("id", ""))
-                uname = (c.get("username") or "").lower()
+                uname = (c.get("username") or (c.get("from") or {}).get("username") or "").lower()
                 if not cid or uname == "lensbysatendra":
+                    continue
+                if db.execute("SELECT 1 FROM reels WHERE first_comment_id=?", (cid,)).fetchone():
                     continue
                 if db.execute("SELECT 1 FROM replied_comments WHERE comment_id=?", (cid,)).fetchone():
                     continue
@@ -775,6 +892,31 @@ def _maybe_auto_story_share(cfg, db, token, row, live_views):
     )
 
 
+def _save_mode_metrics(db, row, mode, m, f_after, f_gain, now_iso):
+    suf = mode  # "live", "24h", or "7d"
+    eff = lambda k: m[k] if m[k] is not None else row[f"{k}_{suf}"]
+    vscore = calc_viral_score(eff("views"), eff("likes"), eff("comments"), eff("shares"), eff("saved"), f_gain)
+    if mode == "live":
+        extra_cols = ", live_tracked_at=?"
+        extra_vals = (now_iso,)
+    else:
+        extra_cols = f", viral_score_{suf}=?, tracked_{suf}_at=COALESCE(tracked_{suf}_at, ?)"
+        extra_vals = (vscore, now_iso)
+    db.execute(
+        f"UPDATE reels SET views_{suf}=COALESCE(?, views_{suf}), likes_{suf}=COALESCE(?, likes_{suf}), "
+        f"comments_{suf}=COALESCE(?, comments_{suf}), shares_{suf}=COALESCE(?, shares_{suf}), "
+        f"saved_{suf}=COALESCE(?, saved_{suf}), reach_{suf}=COALESCE(?, reach_{suf}), "
+        f"followers_{suf}=?, followers_gain_{suf}=?{extra_cols}, "
+        "permalink=COALESCE(?, permalink), updated_at=? WHERE id=?",
+        (
+            m["views"], m["likes"], m["comments"], m["shares"], m["saved"], m["reach"],
+            f_after, f_gain, *extra_vals, m["permalink"], now_iso, row["id"],
+        ),
+    )
+    db.commit()
+    return vscore
+
+
 def track_analytics(cfg, db, dry=False):
     """Live (<24h), 24h, aur 7d metrics + followers_count delta + viral_score + 6h viral story funnel."""
     if dry:
@@ -789,22 +931,40 @@ def track_analytics(cfg, db, dry=False):
     rows = db.execute(
         "SELECT * FROM reels WHERE status='done' AND media_id IS NOT NULL "
         "AND media_id != '' AND media_id != 'already-published' "
-        "AND (tracked_7d_at IS NULL) ORDER BY publish_at DESC"
+        "AND (tracked_7d_at IS NULL OR (views_24h IS NULL AND tracked_24h_at IS NOT NULL) "
+        "OR (views_7d IS NULL AND tracked_7d_at IS NOT NULL)) "
+        "ORDER BY publish_at DESC"
     ).fetchall()
 
-    jobs = []
+    jobs_24h = []
+    jobs_7d = []
+    jobs_live = []
+    jobs_backfill = []
     for row in rows:
         ref_ts = row["posted_at"] or row["publish_at"]
         if not ref_ts:
             continue
         age_hours = (now - from_iso(ref_ts)).total_seconds() / 3600.0
         if row["tracked_24h_at"] is None and age_hours >= 24.0:
-            jobs.append((row, "24h", age_hours))
+            jobs_24h.append((row, "24h", age_hours))
         elif row["tracked_7d_at"] is None and age_hours >= 168.0:
-            jobs.append((row, "7d", age_hours))
+            jobs_7d.append((row, "7d", age_hours))
         elif row["tracked_24h_at"] is None and age_hours >= 0.2:
             # Live metrics before 24h lock (so Mini App never stays stuck on '--')
-            jobs.append((row, "live", age_hours))
+            jobs_live.append((row, "live", age_hours))
+        elif (
+            (row["tracked_24h_at"] is not None and row["views_24h"] is None and age_hours <= 168.0)
+            or (row["tracked_7d_at"] is not None and row["views_7d"] is None and age_hours <= 336.0)
+        ):
+            # Backfill missing views/insights (e.g., after Meta 24-48h delay or insights fix), cooldown 2h
+            last_upd = row["updated_at"]
+            if not last_upd or (now - from_iso(last_upd)).total_seconds() >= 7200:
+                mode = "7d" if (row["tracked_7d_at"] is not None and row["views_7d"] is None) else "24h"
+                jobs_backfill.append((row, mode, age_hours))
+
+    # Prioritize 24h & 7d snapshots so live reels never starve them; update untracked/stalest live reels next
+    jobs_live.sort(key=lambda t: (0 if t[0]["views_live"] is None else 1, t[0]["live_tracked_at"] or ""))
+    jobs = jobs_24h + jobs_7d + jobs_live + jobs_backfill
 
     # Non-overlapping follower window per reel:
     # Reel #N ka gain = (Next posted reel ka followers_before) - (Reel #N ka followers_before)
@@ -822,7 +982,9 @@ def track_analytics(cfg, db, dry=False):
             next_followers_map[pr["id"]] = int(current_followers)
 
     updated = 0
-    for row, mode, age_hours in jobs[:12]:
+    any_views_ok = False
+    last_ins_err = None
+    for row, mode, age_hours in jobs[:24]:
         try:
             m = fetch_media_metrics(cfg, token, row["media_id"])
         except TokenError:
@@ -831,51 +993,37 @@ def track_analytics(cfg, db, dry=False):
             print(f"  (analytics skip #{row['id']} {mode}: {str(e)[:120]})")
             continue
 
+        if m["views"] is not None or m["reach"] is not None:
+            any_views_ok = True
+        elif m.get("insights_error") and not last_ins_err:
+            last_ins_err = m["insights_error"]
+
         f_before = row["followers_before"]
         f_after = next_followers_map.get(row["id"])
         f_gain = (f_after - int(f_before)) if (f_after is not None and f_before is not None) else None
-        vscore = calc_viral_score(m["views"], m["likes"], m["comments"], m["shares"], m["saved"], f_gain)
-
-        if mode == "live":
-            db.execute(
-                "UPDATE reels SET views_live=?, likes_live=?, comments_live=?, shares_live=?, saved_live=?, "
-                "reach_live=?, followers_live=?, followers_gain_live=?, live_tracked_at=?, "
-                "permalink=COALESCE(?, permalink), updated_at=? WHERE id=?",
-                (
-                    m["views"], m["likes"], m["comments"], m["shares"], m["saved"],
-                    m["reach"], f_after, f_gain, to_iso(now), m["permalink"], to_iso(now), row["id"],
-                ),
-            )
-            db.commit()
-            if 1.0 <= age_hours <= 6.0 and m["views"] is not None:
-                _maybe_auto_story_share(cfg, db, token, row, m["views"])
-        elif mode == "24h":
-            db.execute(
-                "UPDATE reels SET views_24h=?, likes_24h=?, comments_24h=?, shares_24h=?, saved_24h=?, "
-                "reach_24h=?, followers_24h=?, followers_gain_24h=?, viral_score_24h=?, tracked_24h_at=?, "
-                "permalink=COALESCE(?, permalink), updated_at=? WHERE id=?",
-                (
-                    m["views"], m["likes"], m["comments"], m["shares"], m["saved"],
-                    m["reach"], f_after, f_gain, vscore, to_iso(now), m["permalink"], to_iso(now), row["id"],
-                ),
-            )
-            db.commit()
-        else:
-            db.execute(
-                "UPDATE reels SET views_7d=?, likes_7d=?, comments_7d=?, shares_7d=?, saved_7d=?, "
-                "reach_7d=?, followers_7d=?, followers_gain_7d=?, viral_score_7d=?, tracked_7d_at=?, "
-                "permalink=COALESCE(?, permalink), updated_at=? WHERE id=?",
-                (
-                    m["views"], m["likes"], m["comments"], m["shares"], m["saved"],
-                    m["reach"], f_after, f_gain, vscore, to_iso(now), m["permalink"], to_iso(now), row["id"],
-                ),
-            )
-            db.commit()
+        vscore = _save_mode_metrics(db, row, mode, m, f_after, f_gain, to_iso(now))
+        if mode == "live" and 1.0 <= age_hours <= 6.0 and m["views"] is not None:
+            _maybe_auto_story_share(cfg, db, token, row, m["views"])
         updated += 1
         print(f"ANALYTICS [{mode}] #{row['id']}: views={m['views']} likes={m['likes']} f_gain={f_gain} viral={vscore}")
         # Sync views back to Google Sheet if webhook configured
         if mode in ("24h", "7d") and m["views"] is not None and row["topic"]:
             _sheet_webhook_update(cfg, row["topic"], "Used", m["views"])
+
+    if any_views_ok:
+        kv_set(db, "last_insights_error", "")
+    elif last_ins_err:
+        kv_set(db, "last_insights_error", last_ins_err)
+        today = now.date().isoformat()
+        if kv_get(db, "insights_alert_day") != today:
+            kv_set(db, "insights_alert_day", today)
+            notify(
+                cfg,
+                "⚠️ Instagram Views/Insights fetch fail ho raha hai (Likes/Comments/Followers aa rahe hain).\n"
+                f"API Error: {last_ins_err[:260]}\n"
+                "Check karo ki IG token me 'instagram_business_manage_insights' (ya 'instagram_manage_insights') permission enabled hai.",
+                attach_analytics_btn=True,
+            )
     return updated
 
 
@@ -1103,15 +1251,19 @@ def fetch_quotes(cfg, db, need, quotes_file=None):
     if not topics and not occasion:
         raise RuntimeError("Topics.txt aur Google Sheet dono khali hain.")
 
+    tried_occasion = False
     for _ in range(need // 12 + 3):
         if len(out) >= need:
             break
-        if occasion and len(out) == 0:
+        if occasion and not tried_occasion:
+            tried_occasion = True
             topic = occasion["name"]
             mood = occasion.get("mood") or mr.detect_mood(topic)
             print(f"Occasion Detected: {topic} ({mood})")
             take(mr.get_12_quotes(topic, avoid=avoid, winner_hooks=winner_hooks, occasion=occasion), topic, mood)
             continue
+        if not topics:
+            break
 
         idx = int(kv_get(db, "topic_idx", "0"))
         topic = topics[idx % len(topics)]
@@ -1261,6 +1413,17 @@ def post_reel(cfg, db, token, row):
         try:
             st = ig_request("GET", cfg, token, cid, params={"fields": "status_code"})["status_code"]
             if st == "PUBLISHED":
+                # Recover real media_id from recent media by caption match if possible
+                try:
+                    recent = ig_request("GET", cfg, token, f"{ig_id}/media", params={"fields": "id,caption", "limit": 10})
+                    want_cap = (row["caption"] or "").strip()[:120]
+                    for item in recent.get("data", []):
+                        if want_cap and (item.get("caption") or "").strip()[:120] == want_cap:
+                            return item["id"], used_bgm
+                except TokenError:
+                    raise
+                except Exception:
+                    pass
                 return "already-published", used_bgm
             if st == "FINISHED":
                 mid = ig_request("POST", cfg, token, f"{ig_id}/media_publish", json={"creation_id": cid})["id"]
@@ -1466,8 +1629,8 @@ def export_analytics_json(cfg, db, out_path=None):
                 "shares": r["shares_7d"],
                 "saved": r["saved_7d"],
                 "reach": r["reach_7d"],
-                "followers_after": r["followers_7d"],
-                "follower_increase": r["followers_gain_7d"],
+                "followers_after": clean_f_after.get(r["id"], r["followers_7d"]) if r["tracked_7d_at"] else None,
+                "follower_increase": clean_f_gain.get(r["id"], r["followers_gain_7d"]) if r["tracked_7d_at"] else None,
                 "viral_score": r["viral_score_7d"],
                 "tracked_at": r["tracked_7d_at"],
             },
@@ -1480,6 +1643,7 @@ def export_analytics_json(cfg, db, out_path=None):
 
     latest_f = kv_get(db, "latest_followers_count")
     days_left = _token_days_left(db)
+    ins_err = (kv_get(db, "last_insights_error", "") or "").strip() or None
     payload = {
         "version": VERSION,
         "account": "@lensbysatendra",
@@ -1491,6 +1655,7 @@ def export_analytics_json(cfg, db, out_path=None):
         "current_followers": int(latest_f) if latest_f and latest_f.isdigit() else None,
         "token_days_left": days_left,
         "token_expiry_warning": (days_left is not None and days_left <= 10),
+        "insights_error": ins_err,
         "reels": reels_out,
     }
     with open(out_path, "w", encoding="utf-8") as f:
@@ -1690,11 +1855,16 @@ def run_tick(cfg, quotes_file=None, dry=False):
         if not dry:
             try:
                 track_analytics(cfg, db, dry=False)
+            except TokenError as e:
+                print(f"ANALYTICS TOKEN ERROR: {e}")
+            except Exception as e:
+                print(f"Analytics error: {str(e)[:200]}")
+            try:
                 auto_reply_comments(cfg, db, dry=False)
             except TokenError as e:
-                print(f"ANALYTICS/COMMENT TOKEN ERROR: {e}")
+                print(f"COMMENT TOKEN ERROR: {e}")
             except Exception as e:
-                print(f"Analytics/Comment error: {str(e)[:200]}")
+                print(f"Comment error: {str(e)[:200]}")
             check_posting_health(cfg, db, dry=False)
             daily_summary(cfg, db)
             weekly_telegram_backup(cfg, db, dry=False)
@@ -1771,8 +1941,17 @@ def cmd_check(args):
     require(cfg, ["ig_access_token", "cloudinary_api_secret"])
     db = open_db()
     token = current_token(cfg, db)
-    me = ig_request("GET", cfg, token, "me", params={"fields": "user_id,username"})
-    print("Instagram connected:", me, "| Followers:", fetch_followers_count(cfg, token))
+    cfg["_host"] = resolve_host(cfg, db, token)
+    node = "me" if cfg["_host"] == "graph.instagram.com" else (cfg.get("ig_user_id") or "me")
+    me = ig_request("GET", cfg, token, node, params={"fields": "id,username"})
+    print("Instagram connected:", cfg["_host"], me, "| Followers:", fetch_followers_count(cfg, token))
+    latest = db.execute(
+        "SELECT id, media_id FROM reels WHERE status='done' AND media_id IS NOT NULL "
+        "AND media_id != '' AND media_id != 'already-published' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if latest:
+        m = fetch_media_metrics(cfg, token, latest["media_id"])
+        print(f"Latest reel #{latest['id']} metrics:", m)
     db.close()
     if cfg.get("telegram_bot_token"):
         notify(cfg, "Test: v9-autopilot Telegram Bot + Mini App ready!", attach_analytics_btn=True)

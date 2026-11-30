@@ -238,6 +238,20 @@
       background: var(--surface-hover);
     }
 
+    .insights-alert {
+      display: none;
+      margin-bottom: 10px;
+      padding: 9px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--amber-soft);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: var(--text);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    .insights-alert.show { display: block; }
+    .insights-alert strong { color: var(--amber); }
+
     /* KPI Strip */
     .kpi-grid {
       display: grid;
@@ -950,6 +964,8 @@
       </div>
     </header>
 
+    <div id="insightsAlert" class="insights-alert" role="alert"></div>
+
     <!-- KPI Summary Strip -->
     <section class="kpi-grid" aria-label="Summary Metrics">
       <div class="kpi-card">
@@ -1403,13 +1419,13 @@
       // ================================================================
       function renderKPIs(reels) {
         let views = 0, likes = 0, comments = 0, followers = 0;
-        let hasAny = false, hasFollowers = false;
+        let hasViews = false, hasLikes = false, hasComments = false, hasFollowers = false;
 
         reels.forEach((r) => {
           const m = getMetricObj(r);
-          if (m.views !== null && m.views !== undefined) { views += Number(m.views); hasAny = true; }
-          if (m.likes !== null && m.likes !== undefined) { likes += Number(m.likes); hasAny = true; }
-          if (m.comments !== null && m.comments !== undefined) { comments += Number(m.comments); hasAny = true; }
+          if (m.views !== null && m.views !== undefined) { views += Number(m.views); hasViews = true; }
+          if (m.likes !== null && m.likes !== undefined) { likes += Number(m.likes); hasLikes = true; }
+          if (m.comments !== null && m.comments !== undefined) { comments += Number(m.comments); hasComments = true; }
           if (m.follower_increase !== null && m.follower_increase !== undefined) {
             followers += Number(m.follower_increase);
             hasFollowers = true;
@@ -1425,9 +1441,9 @@
         document.getElementById("kpiFollowersNow").textContent =
           (curF !== null && curF !== undefined) ? `Total ${fmtNum(curF)}` : tag;
 
-        document.getElementById("kpiViews").textContent = hasAny ? fmtNum(views) : "--";
-        document.getElementById("kpiLikes").textContent = hasAny ? fmtNum(likes) : "--";
-        document.getElementById("kpiComments").textContent = hasAny ? fmtNum(comments) : "--";
+        document.getElementById("kpiViews").textContent = hasViews ? fmtNum(views) : "--";
+        document.getElementById("kpiLikes").textContent = hasLikes ? fmtNum(likes) : "--";
+        document.getElementById("kpiComments").textContent = hasComments ? fmtNum(comments) : "--";
 
         const fEl = document.getElementById("kpiFollowers");
         if (!hasFollowers) {
@@ -1581,6 +1597,17 @@
         } else if (tBadge) {
           tBadge.classList.remove("show", "critical");
         }
+        const insAlert = document.getElementById("insightsAlert");
+        const insErr = state.data && state.data.insights_error;
+        if (insAlert) {
+          if (insErr) {
+            insAlert.innerHTML = `<strong>⚠️ Views / Insights Unavailable:</strong> ${escapeHtml(insErr)} — Verify <code>instagram_business_manage_insights</code> (or <code>instagram_manage_insights</code>) permission on your IG token.`;
+            insAlert.classList.add("show");
+          } else {
+            insAlert.textContent = "";
+            insAlert.classList.remove("show");
+          }
+        }
         const filtered = getFilteredReels();
         renderKPIs(filtered);
         renderTable(filtered);
@@ -1660,6 +1687,12 @@
         renderCalendarGrid();
       }
 
+      function getLatestAvailableDay() {
+        const days = Array.from(getAvailableDaysSet()).filter((d) => d <= MAX_DATE).sort();
+        if (days.length) return days[days.length - 1];
+        return clampDate(new Date().toISOString().slice(0, 10));
+      }
+
       function openDateModal(prefillDay) {
         haptic("select");
         state.draftMode = state.dateMode;
@@ -1667,7 +1700,7 @@
         state.draftEnd = clampDate(prefillDay ? "" : state.filterEnd);
         if (prefillDay) state.draftMode = "single";
 
-        const ref = state.draftStart || "2026-11-29";
+        const ref = state.draftStart || getLatestAvailableDay();
         const [ry, rm] = ref.split("-").map(Number);
         state.calYear = Math.min(ry || 2026, MAX_YEAR);
         state.calMonth = (state.calYear === MAX_YEAR) ? Math.min((rm || 11) - 1, MAX_MONTH) : ((rm || 11) - 1);
@@ -1860,8 +1893,7 @@
 
         // Presets
         document.getElementById("presetTodayBtn").addEventListener("click", () => {
-          const days = Array.from(getAvailableDaysSet()).filter((d) => d <= MAX_DATE).sort();
-          const latest = days.length ? days[days.length - 1] : "2026-11-29";
+          const latest = getLatestAvailableDay();
           state.draftMode = "single";
           state.draftStart = clampDate(latest);
           state.draftEnd = "";
@@ -1869,8 +1901,7 @@
         });
 
         document.getElementById("preset7dBtn").addEventListener("click", () => {
-          const days = Array.from(getAvailableDaysSet()).filter((d) => d <= MAX_DATE).sort();
-          const endIso = clampDate(days.length ? days[days.length - 1] : "2026-11-29");
+          const endIso = clampDate(getLatestAvailableDay());
           const endDt = new Date(endIso + "T00:00:00Z");
           endDt.setUTCDate(endDt.getUTCDate() - 6);
           const startIso = endDt.toISOString().slice(0, 10);
