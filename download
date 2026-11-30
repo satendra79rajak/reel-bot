@@ -1,0 +1,7 @@
+.env
+config.json
+api_key.txt
+data/.lock
+reels_queue/
+__pycache__/
+*.pyc
