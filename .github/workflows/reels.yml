@@ -33,6 +33,8 @@ jobs:
       run:
         shell: bash
     env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
       IG_USER_ID: ${{ secrets.IG_USER_ID }}
       CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
@@ -66,6 +68,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Configure Git identity
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -78,20 +88,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Tick (dry-run validation)
+      - name: Tick (dry-run)
+        if: ${{ inputs.dry_run == 'true' }}
         run: python main.py tick --dry-run
 
       - name: Tick (live run)
-        if: ${{ success() && inputs.dry_run != 'true' }}
+        if: ${{ inputs.dry_run != 'true' }}
         run: python main.py tick
-
-      - name: Archive artifacts (optional)
-        if: always()
-        run: |
-          echo "Artifacts retained for debugging"
-
-      - name: Git health check
-        run: |
-          cd .git/refs/heads/ || exit 0
-          ls *.txt 2>/dev/null | head -5
-          echo "Git state directory accessible"
