@@ -1,9 +1,9 @@
 name: reel-bot v10-autopilot
+
 on:
   schedule:
-    - cron: "*/30 * * * *"  # Every 30 min during active hours (was every 15 min)
+    - cron: "*/30 * * * *"
   workflow_dispatch:
-    # Inputs for manual trigger
     inputs:
       quotes:
         description: "Path to custom quotes JSON file (optional)"
@@ -20,56 +20,55 @@ on:
 
 concurrency:
   group: reels-autopilot
-  cancel-in-progress: true  # Cancel old runs instead of queuing
+  cancel-in-progress: true
 
 permissions:
   contents: write
-  # Remove: contents: read  (was too permissive for state pushes)
 
 jobs:
   tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 15  # Reduced from 20 with better per-tick limits
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
-        env:
-          # Core secrets (always required)
-          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
-          IG_USER_ID: ${{ secrets.IG_USER_ID }}
-          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
-          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
-          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          MINI_APP_URL: ${{ secrets.MINI_APP_URL }}
-          TELEGRAM_BOT_USERNAME: ${{ vars.TELEGRAM_BOT_USERNAME }}
-          GOOGLE_SHEET_CSV_URL: ${{ secrets.GOOGLE_SHEET_CSV_URL }}
-          GOOGLE_SHEET_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEET_WEBHOOK_URL }}
-          TIMEZONE: ${{ vars.TIMEZONE }}
-          REEL_SLOTS: ${{ vars.REEL_SLOTS }}
-          JITTER_MINUTES: ${{ vars.JITTER_MINUTES }}
-          EARLY_VIRAL_VIEWS: ${{ vars.EARLY_VIRAL_VIEWS }}
-          IG_API_VERSION: ${{ vars.IG_API_VERSION }}
-          IG_API_HOST: ${{ vars.IG_API_HOST }}
-          RETENTION_DAYS: ${{ vars.RETENTION_DAYS }}
-          EARLY_VIRAL_VIEWS: ${{ vars.EARLY_VIRAL_VIEWS }}
-          AUTO_REPLY_COMMENTS: ${{ vars.AUTO_REPLY_COMMENTS }}
-          MAX_PER_TICK: ${{ vars.MAX_PER_TICK }}
-          BRAND_HANDLE: ${{ vars.BRAND_HANDLE }}
-          REACH_DROP_ALERT_PCT: ${{ vars.REACH_DROP_ALERT_PCT }}
-          ENGAGEMENT_DECAY_PCT: ${{ vars.ENGAGEMENT_DECAY_PCT }}
-          REACH_DROP_WINDOW_DAYS: ${{ vars.REACH_DROP_WINDOW_DAYS }}
-          DISCORD_WEBHOOK_URL: ${{ vars.DISCORD_WEBHOOK_URL }}
-          META_RATE_LIMIT_PCT: ${{ vars.META_RATE_LIMIT_PCT }}
-          TELEGRAM_ADMIN_IDS: ${{ vars.TELEGRAM_ADMIN_IDS }}
-          PROFILE_DIR: ${{ vars.PROFILE_DIR }}
+    env:
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+      CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+      CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+      CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      MINI_APP_URL: ${{ secrets.MINI_APP_URL }}
+      TELEGRAM_BOT_USERNAME: ${{ vars.TELEGRAM_BOT_USERNAME }}
+      GOOGLE_SHEET_CSV_URL: ${{ secrets.GOOGLE_SHEET_CSV_URL }}
+      GOOGLE_SHEET_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEET_WEBHOOK_URL }}
+      TIMEZONE: ${{ vars.TIMEZONE }}
+      REEL_SLOTS: ${{ vars.REEL_SLOTS }}
+      JITTER_MINUTES: ${{ vars.JITTER_MINUTES }}
+      EARLY_VIRAL_VIEWS: ${{ vars.EARLY_VIRAL_VIEWS }}
+      IG_API_VERSION: ${{ vars.IG_API_VERSION }}
+      IG_API_HOST: ${{ vars.IG_API_HOST }}
+      RETENTION_DAYS: ${{ vars.RETENTION_DAYS }}
+      AUTO_REPLY_COMMENTS: ${{ vars.AUTO_REPLY_COMMENTS }}
+      MAX_PER_TICK: ${{ inputs.max_per_tick || vars.MAX_PER_TICK }}
+      BRAND_HANDLE: ${{ vars.BRAND_HANDLE }}
+      REACH_DROP_ALERT_PCT: ${{ vars.REACH_DROP_ALERT_PCT }}
+      ENGAGEMENT_DECAY_PCT: ${{ vars.ENGAGEMENT_DECAY_PCT }}
+      REACH_DROP_WINDOW_DAYS: ${{ vars.REACH_DROP_WINDOW_DAYS }}
+      DISCORD_WEBHOOK_URL: ${{ vars.DISCORD_WEBHOOK_URL }}
+      META_RATE_LIMIT_PCT: ${{ vars.META_RATE_LIMIT_PCT }}
+      TELEGRAM_ADMIN_IDS: ${{ vars.TELEGRAM_ADMIN_IDS }}
+      PROFILE_DIR: ${{ vars.PROFILE_DIR }}
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
@@ -79,35 +78,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Tick (dry-run first to validate)
+      - name: Tick (dry-run validation)
         run: python main.py tick --dry-run
-        # Only run live tick if dry-run succeeds
-        # (GitHub doesn't support conditional step execution based on previous step output easily,
-        # so we use a trick: run with || to skip if dry-run fails)
-        # Actually we use a separate step approach below
-
-      - name: Verify dry-run succeeded
-        run: |
-          if [ "$(python main.py tick --dry-run 2>&1)" != "" ]; then
-            echo "❌ Dry-run failed — aborting live tick"
-            exit 1
-          fi
-          echo "✅ Dry-run successful"
 
       - name: Tick (live run)
-        if: success()
+        if: ${{ success() && inputs.dry_run != 'true' }}
         run: python main.py tick
-        env:
-          # Same env vars as above, plus MAX_PER_TICK override if provided
-          MAX_PER_TICK: ${{ inputs.max_per_tick || vars.MAX_PER_TICK }}
 
       - name: Archive artifacts (optional)
         if: always()
         run: |
           echo "Artifacts retained for debugging"
-          # Could upload logs, screenshots, etc.
 
-      # Health check: ensure state branch is reachable
       - name: Git health check
         run: |
           cd .git/refs/heads/ || exit 0
