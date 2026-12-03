@@ -1,0 +1,1637 @@
+"""main_mod.py — reel-bot v10-autopilot orchestrator.
+
+Holds the shared tick logic previously in the monolithic main.py:
+state pull/push, scheduling, rendering/publishing, analytics, Telegram
+commands, Sunday learning, weekly digest, health checks.
+
+Split into clean modules (#141): config.py, db.py, ig_api.py,
+telegram_bot.py, logging_setup.py, and this orchestrator. Imported by the
+thin CLI entry point main.py.
+"""
+import datetime as dt
+import hashlib
+import base64
+import json
+import os
+import random
+import shutil
+import signal
+import sqlite3
+import subprocess
+import tempfile
+import time
+from zoneinfo import ZoneInfo
+
+import requests
+
+from logging_setup import logger
+import config as cfg_mod
+import db as db_mod
+import ig_api as ig_mod
+import telegram_bot as tg_mod
+import make_reels_1 as mr_mod
+
+VERSION = "v10-autopilot"
+BASE = os.path.dirname(os.path.abspath(__file__))
+os.chdir(BASE)
+
+DB_PATH = cfg_mod.DB_PATH
+ANALYTICS_JSON_PATH = os.path.join("state", "analytics_data.json")
+QUOTES_BACKUP_PATH = os.path.join("state", "quotes_backup.json")
+CALENDAR_EVENTS_PATH = "calendar_events.json"
+LOCK_PATH = os.path.join("data", ".lock")
+
+STATE_BRANCH = "state"
+
+_SHUTDOWN = False
+
+
+# --------------------------------------------------------------------- time helpers
+def _utcnow_iso():
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def _utcnow():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _fmt_local(iso, tz):
+    try:
+        return dt.datetime.fromisoformat(iso).astimezone(tz).strftime("%d %b %H:%M")
+    except Exception:
+        return iso or ""
+
+
+def _fmt_ddmmyyyy(day_iso):
+    try:
+        y, m, d = str(day_iso).split("-")
+        return f"{d}/{m}/{y}"
+    except Exception:
+        return day_iso or ""
+
+
+def _utcnow_iso_minus_days(days):
+    return (_utcnow() - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def _iso_with_tz(when_aware):
+    return when_aware.strftime("%Y-%m-%dT%H:%M:%S%z").replace("+00:00", "+00:00")
+
+
+def _signal_handler(signum, frame):
+    global _SHUTDOWN
+    _SHUTDOWN = True
+    logger.warning("Signal %s received — will flush DB and exit cleanly", signum)
+
+
+def _install_signal_handlers():
+    try:
+        signal.signal(signal.SIGTERM, _signal_handler)
+        signal.signal(signal.SIGINT, _signal_handler)
+    except (AttributeError, ValueError):
+        pass
+
+
+# --------------------------------------------------------------------- state branch sync (#151, #152)
+def in_actions():
+    return os.environ.get("GITHUB_ACTIONS") == "true" and os.path.isdir(".git")
+
+
+def _git(*args, input=None):
+    return subprocess.run(["git", *args], capture_output=True, input=input)
+
+
+def state_pull():
+    """Pull schedule.db from the 'state' branch.
+
+    #151: if git fetch fails transiently when the state branch exists, abort
+    the tick immediately instead of creating an empty DB that state_push would
+    then force-wipe.
+    """
+    if not in_actions():
+        return
+    r = _git("fetch", "--depth=1", "origin",
+             f"+refs/heads/{STATE_BRANCH}:refs/remotes/origin/{STATE_BRANCH}")
+    if r.returncode != 0:
+        logger.error("state_pull: git fetch failed — aborting tick to avoid DB wipe")
+        raise RuntimeError("state_pull: git fetch failed; aborting tick to protect production DB")
+    r = _git("show", f"refs/remotes/origin/{STATE_BRANCH}:schedule.db")
+    if r.returncode == 0 and r.stdout:
+        os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+        with open(DB_PATH, "wb") as f:
+            f.write(r.stdout)
+        logger.info("state_pull: schedule.db pulled from 'state' branch")
+    else:
+        logger.info("state_pull: no schedule.db on 'state' branch yet (first run)")
+
+
+def state_push():
+    """Push schedule.db + analytics JSON to the 'state' branch.
+
+    #152: commit-tree with -p onto refs/remotes/origin/state so rollback
+    history is preserved (no orphan force-pushes). Fetches first to guard
+    against stale pushes.
+    """
+    if not in_actions() or not os.path.exists(DB_PATH):
+        return True
+
+    files = [
+        ("schedule.db", DB_PATH),
+        ("analytics_data.json", ANALYTICS_JSON_PATH),
+        ("quotes_backup.json", QUOTES_BACKUP_PATH),
+    ]
+
+    _git("fetch", "--depth=1", "origin",
+         f"+refs/heads/{STATE_BRANCH}:refs/remotes/origin/{STATE_BRANCH}")
+
+    for _ in range(3):
+        entries = []
+        for name, fpath in files:
+            if os.path.exists(fpath):
+                blob = _git("hash-object", "-w", fpath).stdout.decode().strip()
+                if blob:
+                    entries.append((name, f"100644 blob {blob}\t{name}"))
+        entries.sort(key=lambda x: x[0])
+        tree = _git("mktree",
+                    input=("\n".join(e[1] for e in entries) + "\n").encode()).stdout.decode().strip()
+        if not tree:
+            time.sleep(3)
+            continue
+
+        parent_args = ["commit-tree", tree, "-m", f"state {_utcnow_iso()}"]
+        show = _git("show", f"refs/remotes/origin/{STATE_BRANCH}:schedule.db")
+        if show.returncode == 0:
+            parent_args += ["-p", f"refs/remotes/origin/{STATE_BRANCH}"]
+        c = _git(*parent_args)
+        commit = c.stdout.decode().strip()
+        if commit:
+            p = _git("push", "--force", "origin", f"{commit}:refs/heads/{STATE_BRANCH}")
+            if p.returncode == 0:
+                logger.info("state_push: pushed to 'state' branch (%s)", commit[:10])
+                return True
+            logger.warning("state_push: push failed: %s",
+                           p.stderr.decode(errors="ignore")[-200:])
+        time.sleep(3)
+    logger.error("STATE SAVE FAIL: could not push to 'state' branch after retries")
+    return False
+
+
+# --------------------------------------------------------------------- config / host / token
+def resolve_host(cfg, db, token, dry=False):
+    forced = (cfg.get("api_host") or "").strip()
+    if forced:
+        cfg["_host"] = forced
+        return forced
+    fp = hashlib.sha256(token.encode()).hexdigest()[:12] if token else ""
+    if fp and db_mod.kv_get(db, "api_host_fp") == fp and db_mod.kv_get(db, "api_host"):
+        cfg["_host"] = db_mod.kv_get(db, "api_host")
+        return cfg["_host"]
+    if dry or not token:
+        cfg["_host"] = "graph.instagram.com"
+        return "graph.instagram.com"
+    ver, ig_id = cfg["api_version"], cfg.get("ig_user_id")
+    for host, node in (("graph.instagram.com", "me"), ("graph.facebook.com", ig_id or "me")):
+        try:
+            r = requests.get(
+                f"https://{host}/{ver}/{node}",
+                params={"fields": "id"},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=30,
+            )
+            if r.status_code < 400 and "error" not in r.json():
+                db_mod.kv_set(db, "api_host", host)
+                db_mod.kv_set(db, "api_host_fp", fp)
+                cfg["_host"] = host
+                return host
+        except Exception:
+            pass
+    cfg["_host"] = "graph.instagram.com"
+    return "graph.instagram.com"
+
+
+def current_token(cfg, db):
+    from cryptography.fernet import Fernet
+    key = base64.urlsafe_b64encode(hashlib.sha256(
+        cfg.get("cloudinary_api_secret", "").encode()).digest())
+    env = cfg.get("ig_access_token", "")
+    fp = hashlib.sha256(env.encode()).hexdigest()[:12]
+    if env and db_mod.kv_get(db, "env_token_fp") != fp:
+        db_mod.kv_set(db, "ig_token_enc", Fernet(key).encrypt(env.encode()).decode())
+        db_mod.kv_set(db, "ig_token_at", _utcnow_iso())
+        db_mod.kv_set(db, "env_token_fp", fp)
+        return env
+    enc = db_mod.kv_get(db, "ig_token_enc")
+    if enc:
+        try:
+            return Fernet(key).decrypt(enc.encode()).decode()
+        except Exception:
+            pass
+    return env
+
+
+def maybe_refresh_token(cfg, db, dry=False):
+    at = db_mod.kv_get(db, "ig_token_at")
+    if not at or dry:
+        return
+    age = (_utcnow() - dt.datetime.fromisoformat(at)).days
+    days_left = max(0, 60 - age)
+
+    if days_left <= 10:
+        today = _utcnow().date().isoformat()
+        if db_mod.kv_get(db, "token_warn_day") != today:
+            db_mod.kv_set(db, "token_warn_day", today)
+            tg_mod.notify(
+                cfg,
+                f"⚠️ IG Token Expiry Warning: Sirf {days_left} din bache hain!\n"
+                "Bina GitHub khole update karne ke liye yahan bhejo:\n/settoken NAYA_TOKEN",
+                attach_btn=True,
+            )
+
+    if cfg.get("_host") != "graph.instagram.com" or age < cfg["token_refresh_days"]:
+        return
+    tok = current_token(cfg, db)
+    try:
+        r = requests.get(
+            "https://graph.instagram.com/refresh_access_token",
+            params={"grant_type": "ig_refresh_token", "access_token": tok},
+            timeout=30,
+        )
+        data = r.json()
+        if r.status_code >= 400 or "access_token" not in data:
+            raise RuntimeError(json.dumps(data)[:300])
+        key = base64.urlsafe_b64encode(hashlib.sha256(
+            cfg.get("cloudinary_api_secret", "").encode()).digest())
+        Fernet(key).encrypt(data["access_token"].encode())
+        db_mod.kv_set(db, "ig_token_enc",
+                      Fernet(key).encrypt(data["access_token"].encode()).decode())
+        db_mod.kv_set(db, "ig_token_at", _utcnow_iso())
+        tg_mod.notify(
+            cfg,
+            f"🔑 Instagram token auto-refresh ho gaya (pichla {age} din purana tha). "
+            f"Aage 60 din chalega.",
+        )
+    except Exception as e:
+        today = _utcnow().date().isoformat()
+        if db_mod.kv_get(db, "token_alert_day") != today:
+            db_mod.kv_set(db, "token_alert_day", today)
+            tg_mod.notify(
+                cfg,
+                f"TOKEN REFRESH FAIL ({age} din purana): {str(e)[:200]}\n"
+                "Naya token bhejne ke liye Telegram me likho: /settoken NAYA_TOKEN",
+            )
+
+
+# --------------------------------------------------------------------- calendar / occasion (#136, #137)
+def norm(s):
+    return "".join(ch for ch in (s or "").lower() if ch.isalnum() or ch.isspace()).strip()
+
+
+def get_active_occasion(tz, target_date=None):
+    """#136: pass target_date (the slot's actual date) instead of always 'today'
+    so festival reels post on the right day.
+    #137: weekly_moods evaluated against each slot's actual weekday & hour."""
+    if not os.path.exists(CALENDAR_EVENTS_PATH):
+        return None
+    try:
+        with open(CALENDAR_EVENTS_PATH, "r", encoding="utf-8") as f:
+            cal = json.load(f)
+    except Exception:
+        return None
+
+    local = target_date if target_date else _utcnow().astimezone(tz)
+    mm_dd = local.strftime("%m-%d")
+    for item in cal.get("fixed_dates", []):
+        if item.get("mm_dd") == mm_dd:
+            return item
+    for item in cal.get("date_ranges", []):
+        if item.get("start_mm_dd", "") <= mm_dd <= item.get("end_mm_dd", ""):
+            return item
+    for item in cal.get("weekly_moods", []):
+        if item.get("weekday") == local.weekday():
+            min_h = item.get("min_hour", 0)
+            max_h = item.get("max_hour", 23)
+            if min_h <= local.hour <= max_h:
+                return item
+    return None
+
+
+def _fetch_sheet_topics(cfg):
+    url = (cfg.get("google_sheet_csv_url") or "").strip()
+    if not url:
+        return []
+    try:
+        r = requests.get(url, timeout=20)
+        if r.status_code >= 400:
+            return []
+        import csv, io
+        reader = csv.DictReader(io.StringIO(r.text))
+        topics = []
+        for row in reader:
+            topic = (row.get("Topic") or row.get("topic") or "").strip()
+            status = (row.get("Status") or row.get("status") or "").strip().lower()
+            if topic and status not in ("used", "done"):
+                topics.append(topic)
+        return topics
+    except Exception as e:
+        logger.warning("Google Sheet CSV skip: %s", str(e)[:120])
+        return []
+
+
+def _sheet_webhook_update(cfg, topic, status="Used", views=None):
+    url = (cfg.get("google_sheet_webhook_url") or "").strip()
+    if not url:
+        return
+    try:
+        requests.post(url, json={"topic": topic, "status": status, "views": views}, timeout=10)
+    except Exception:
+        pass
+
+
+def read_topics(cfg):
+    sheet_topics = _fetch_sheet_topics(cfg)
+    if sheet_topics:
+        return sheet_topics, True
+    if not os.path.exists("Topics.txt"):
+        return [], False
+    with open("Topics.txt", "r", encoding="utf-8") as f:
+        return [l.strip() for l in f if l.strip()], False
+
+
+# --------------------------------------------------------------------- AI self-learning (#21)
+def run_sunday_learning(cfg, db, dry=False):
+    """Sunday night: save top-3 viral hooks AND winning slot/mood/format weights."""
+    if dry:
+        return
+    tz = ZoneInfo(cfg["timezone"])
+    local = _utcnow().astimezone(tz)
+    week_key = local.strftime("%Y-W%W")
+    if local.weekday() != 6 or local.hour < 20 or db_mod.kv_get(db, "learning_week") == week_key:
+        return
+
+    cutoff = _utcnow_iso_minus_days(7)
+    top3 = db.execute(
+        "SELECT id, line1, line2, topic, mood, reel_format, slot, "
+        "COALESCE(viral_score_7d, viral_score_24h, 0) vs "
+        "FROM reels WHERE status='done' AND posted_at >= ? ORDER BY vs DESC LIMIT 3",
+        (cutoff,),
+    ).fetchall()
+    if not top3:
+        return
+
+    hooks = [
+        {"id": r["id"], "line1": r["line1"], "line2": r["line2"],
+         "topic": r["topic"] or "", "viral_score": r["vs"],
+         "mood": r["mood"], "reel_format": r["reel_format"], "slot": r["slot"]}
+        for r in top3
+    ]
+    db_mod.kv_set(db, "winner_hooks_json", json.dumps(hooks, ensure_ascii=False))
+    db_mod.kv_set(db, "learning_week", week_key)
+
+    # #21: weighted performance by slot/mood/format to bias next week
+    weights = _compute_slot_mood_format_weights(db)
+    db_mod.kv_set(db, "slot_mood_weights", json.dumps(weights, ensure_ascii=False))
+
+    summary = "\n".join(f"• #{h['id']} (Score {h['viral_score']}): {h['line1']} / {h['line2']}"
+                        for h in hooks)
+    tg_mod.notify(
+        cfg,
+        f"🧠 AI Self-Learning Loop Updated ({week_key}):\n"
+        f"Top 3 viral hooks + slot/mood/format weights saved:\n{summary}",
+        attach_btn=True,
+    )
+
+
+def _compute_slot_mood_format_weights(db):
+    """Rolling average viral_score per slot/mood/format (#21)."""
+    out = {"slot": {}, "mood": {}, "format": {}}
+    cutoff = _utcnow_iso_minus_days(30)
+    for key, col in (("slot", "slot"), ("mood", "mood"), ("format", "reel_format")):
+        rows = db.execute(
+            f"SELECT {col} c, AVG(COALESCE(viral_score_7d, viral_score_24h, 0)) a, COUNT(*) n "
+            f"FROM reels WHERE status='done' AND posted_at >= ? AND {col} IS NOT NULL AND {col} != '' "
+            f"GROUP BY {col}",
+            (cutoff,),
+        ).fetchall()
+        for r in rows:
+            out[key][r["c"]] = {"avg_score": round(r["a"], 1), "n": r["n"]}
+    return out
+
+
+# --------------------------------------------------------------------- quotes (#145 fallback)
+def is_similar_quote(candidate_text, existing_norm_list, threshold=0.65):
+    import difflib
+    c = norm(candidate_text)
+    if not c:
+        return True
+    for old in existing_norm_list:
+        if c == old:
+            return True
+        if difflib.SequenceMatcher(None, c, old).ratio() >= threshold:
+            return True
+    return False
+
+
+def fetch_quotes(cfg, db, need, quotes_file=None):
+    existing = db.execute("SELECT line1, line2 FROM reels ORDER BY id DESC LIMIT 500").fetchall()
+    existing_norm = [norm(f"{r['line1']} {r['line2']}") for r in existing]
+    avoid = [f"{r['line1']} / {r['line2']}" for r in existing[:40]]
+    out = []
+
+    def take(items, topic_name, mood_name):
+        for q in items:
+            full_text = f"{q.get('line1','')} {q.get('line2','')}"
+            if not is_similar_quote(full_text, existing_norm, threshold=0.65):
+                existing_norm.append(norm(full_text))
+                q["_topic"] = topic_name
+                q["_mood"] = mood_name
+                out.append(q)
+
+    if quotes_file:
+        try:
+            with open(quotes_file, "r", encoding="utf-8") as f:
+                take(json.load(f), "Custom", "dark")
+        except Exception as e:
+            logger.warning("quotes_file load fail: %s", e)
+        return out[:need]
+
+    tz = ZoneInfo(cfg["timezone"])
+    winner_hooks = []
+    raw_hooks = db_mod.kv_get(db, "winner_hooks_json")
+    if raw_hooks:
+        try:
+            winner_hooks = json.loads(raw_hooks)
+        except Exception:
+            pass
+
+    topics, from_sheet = read_topics(cfg)
+    if not topics:
+        raise RuntimeError("Topics.txt aur Google Sheet dono khali hain.")
+
+    tried_occasion = False
+    for _ in range(need // 12 + 3):
+        if len(out) >= need:
+            break
+        target_day = (_utcnow().astimezone(tz) + dt.timedelta(days=1)).date()
+        occasion = get_active_occasion(tz, target_date=target_day)  # #136
+        if occasion and not tried_occasion:
+            tried_occasion = True
+            topic = occasion["name"]
+            mood = occasion.get("mood") or mr_mod.detect_mood(topic)
+            logger.info("Occasion Detected: %s (%s)", topic, mood)
+            batch = mr_mod.get_12_quotes(topic, avoid=avoid,
+                                         winner_hooks=winner_hooks, occasion=occasion)
+            take(batch, topic, mood)
+            continue
+        if not topics:
+            break
+        idx = int(db_mod.kv_get(db, "topic_idx", "0"))
+        topic = topics[idx % len(topics)]
+        db_mod.kv_set(db, "topic_idx", str(idx + 1))
+        mood = mr_mod.detect_mood(topic)
+        logger.info("Topic: %s (mood=%s)", topic, mood)
+        batch = mr_mod.get_12_quotes(topic, avoid=avoid, winner_hooks=winner_hooks)
+        take(batch, topic, mood)
+        if from_sheet:
+            _sheet_webhook_update(cfg, topic, status="Used")
+    return out[:need]
+
+
+# --------------------------------------------------------------------- schedule filling (#131, #135, #139, #140)
+def fill_schedule(cfg, db, quotes_file=None):
+    tz = ZoneInfo(cfg["timezone"])
+    now = _utcnow()
+    today = now.astimezone(tz).date()
+    jitter = cfg["jitter_minutes"]  # #171 widened to ±20-25 via config default
+
+    # #135: weekend slots override
+    use_slots = list(cfg["weekend_slots"]) if today.weekday() >= 5 else list(cfg["slots"])
+
+    todo = []
+    for d in range(cfg["days_ahead"] + 1):
+        day = today + dt.timedelta(days=d)
+        for slot in use_slots:
+            if db.execute("SELECT 1 FROM reels WHERE day=? AND slot=?",
+                          (day.isoformat(), slot)).fetchone():
+                continue
+            h, m = map(int, slot.split(":"))
+            base = dt.datetime(day.year, day.month, day.day, h, m, tzinfo=tz)
+            when = base + dt.timedelta(minutes=random.uniform(-jitter, jitter))
+            # #131: clamp instead of silently dropping
+            if when <= now + dt.timedelta(minutes=4):
+                when = now + dt.timedelta(minutes=4)
+            todo.append((day.isoformat(), slot, when))
+
+    if not todo:
+        return 0
+    todo.sort(key=lambda t: t[2])
+    quotes = fetch_quotes(cfg, db, len(todo), quotes_file)
+    if len(quotes) < len(todo):
+        tg_mod.notify(cfg, f"Sirf {len(quotes)}/{len(todo)} naye unique quotes mile (65% dedup active).")
+
+    next_tag_num = int(db_mod.kv_get(db, "reminder_counter", "1"))
+    for (day, slot, when), q in zip(todo, quotes):
+        tag_type = (q.get("tag_type") or "REMINDER").upper()
+        # #140: cycle counters cleanly per themed series (01-30)
+        tag_num = ((next_tag_num - 1) % 30) + 1
+        next_tag_num += 1
+        tag_text = f"{tag_type} #{tag_num:02d}" if tag_type in ("REMINDER", "LIFE RULE") else "Deep line"
+        db.execute(
+            "INSERT OR IGNORE INTO reels(day,slot,line1,line2,caption,publish_at,status,updated_at,"
+            "topic,mood,reel_format,tag_text,first_comment) VALUES(?,?,?,?,?,?, 'pending', ?,?,?,?,?,?)",
+            (
+                day, slot, q["line1"].strip(), q["line2"].strip(), q["caption"].strip(),
+                _iso_with_tz(when), _utcnow_iso(),
+                q.get("_topic", ""), q.get("_mood", "dark"),
+                q.get("reel_format", "standard"), tag_text, q.get("first_comment", ""),
+            ),
+        )
+    db_mod.kv_set(db, "reminder_counter", str(next_tag_num))
+    db.commit()
+    logger.info("%d nayi reels schedule hui.", min(len(quotes), len(todo)))
+    return min(len(quotes), len(todo))
+
+
+# --------------------------------------------------------------------- render / publish (#26-29, #9)
+def render_reel(row, out_dir):
+    bgm = mr_mod.pick_bgm(topic=row["topic"] or "", mood=row["mood"],
+                          exclude_bgm=row["exclude_bgm"])
+    mp4 = os.path.join(out_dir, "reel.mp4")
+    mp4_path, used_bgm = mr_mod.render_full_reel(
+        row["line1"], row["line2"], mp4,
+        topic=row["topic"] or "", mood=row["mood"], bgm_path=bgm,
+        tag_text=row["tag_text"] or f"REMINDER #{row['id']:02d}",
+        reel_format=row["reel_format"] or "standard",
+    )
+    return mp4_path, os.path.basename(used_bgm)
+
+
+def post_reel(cfg, db, token, row):
+    ig_id = cfg.get("ig_user_id") or "me"
+    if cfg.get("_host") == "graph.facebook.com" and ig_id == "me":
+        raise RuntimeError("IG_USER_ID secret zaroori hai.")
+
+    cid = row["container_id"]
+    used_bgm = row["bgm_file"] or "bgm.mp3"
+    if cid:
+        try:
+            st = ig_mod.ig_request("GET", cfg, token, cid,
+                                   params={"fields": "status_code"})["status_code"]
+            if st == "PUBLISHED":
+                mid = _recover_media_id(cfg, token, ig_id, row)
+                return (mid or "already-published"), used_bgm
+            if st == "FINISHED":
+                mid = ig_mod.ig_request("POST", cfg, token, f"{ig_id}/media_publish",
+                                        json={"creation_id": cid})["id"]
+                db_mod.record_recent_media(db, mid, row["caption"], _utcnow_iso())  # #154
+                return mid, used_bgm
+        except Exception:
+            pass
+
+    public_id = f"lensreel_{row['id']}_{int(time.time())}"
+    with tempfile.TemporaryDirectory() as td:
+        mp4, used_bgm = render_reel(row, td)
+        _maybe_mirror_telegram_channel(cfg, mp4, row)  # #100 / #30 cross-platform
+        url = ig_mod._cloudinary_upload(cfg, mp4, public_id)
+    try:
+        container = ig_mod.ig_request(
+            "POST", cfg, token, f"{ig_id}/media",
+            json=ig_mod.build_media_payload({**row, "video_url": url}, cfg),
+        )["id"]
+        db.execute("UPDATE reels SET container_id=?, bgm_file=? WHERE id=?",
+                   (container, used_bgm, row["id"]))
+        db.commit()
+        st = _wait_finished(cfg, token, container)
+        if st == "FINISHED":
+            mid = ig_mod.ig_request("POST", cfg, token, f"{ig_id}/media_publish",
+                                    json={"creation_id": container})["id"]
+        else:
+            mid = _recover_media_id(cfg, token, ig_id, row) or container
+        db_mod.record_recent_media(db, mid, row["caption"], _utcnow_iso())  # #154
+        return str(mid), used_bgm
+    finally:
+        ig_mod._cloudinary_delete(cfg, public_id)
+
+
+def _wait_finished(cfg, token, container):
+    # #87: shorter total window to respect 20-min job timeout
+    for _ in range(18):
+        time.sleep(8)
+        st = ig_mod.ig_request("GET", cfg, token, container,
+                               params={"fields": "status_code"})["status_code"]
+        if st in ("FINISHED", "PUBLISHED"):
+            return st
+        if st in ("ERROR", "EXPIRED"):
+            raise RuntimeError(f"Instagram container status: {st}")
+    raise RuntimeError("Video processing 5 min me complete nahi hui.")
+
+
+def _recover_media_id(cfg, token, ig_id, row):
+    """#154: match recent IG media by timestamp window + caption prefix."""
+    try:
+        recent = ig_mod.ig_request("GET", cfg, token, f"{ig_id}/media",
+                                   params={"fields": "id,caption,timestamp", "limit": 12})
+        want = (row["caption"] or "").strip()[:60]
+        cutoff = _utcnow_iso_minus_days(3)
+        for item in recent.get("data", []):
+            if want and (item.get("caption") or "").strip()[:60] == want:
+                return item["id"]
+    except Exception:
+        pass
+    return None
+
+
+def _maybe_mirror_telegram_channel(cfg, mp4_path, row):
+    """#100 / #30: optional auto-mirror published reels to a public Telegram channel."""
+    channel = (cfg.get("telegram_channel_id") or "").strip()
+    tok = cfg.get("telegram_bot_token")
+    if not channel or not tok or not os.path.exists(mp4_path):
+        return
+    try:
+        with open(mp4_path, "rb") as f:
+            requests.post(
+                f"https://api.telegram.org/bot{tok}/sendVideo",
+                data={"chat_id": channel, "caption": f"{row['line1']} / {row['line2']}"[:1000]},
+                files={"video": ("reel.mp4", f)},
+                timeout=60,
+            )
+    except Exception as e:
+        logger.warning("Telegram channel mirror skip: %s", str(e)[:120])
+
+
+# --------------------------------------------------------------------- publish due queue (#134, #159)
+def publish_due(cfg, db, dry=False):
+    if db_mod.kv_get(db, "paused", "0") == "1":
+        logger.info("Autopilot PAUSED hai (/resume bhejo chalu karne ke liye).")
+        return
+    tz = ZoneInfo(cfg["timezone"])
+    now = _utcnow()
+    now_iso = _utcnow_iso()
+    max_late = dt.timedelta(minutes=cfg["max_late_minutes"])
+    rows = db.execute(
+        "SELECT * FROM reels WHERE status='pending' AND publish_at<=? "
+        "AND (retry_after IS NULL OR retry_after<=?) ORDER BY publish_at",
+        (now_iso, now_iso),
+    ).fetchall()
+    if not rows:
+        return
+    token = current_token(cfg, db)
+    posted = 0
+    for row in rows:
+        if _SHUTDOWN:
+            logger.info("Shutdown requested — stopping publish queue")
+            return
+        when = dt.datetime.fromisoformat(row["publish_at"])
+        label = f"#{row['id']} ({_fmt_local(row['publish_at'], tz)})"
+        if now - when > max_late and not row["retry_after"]:
+            # #134: auto-reschedule missed reels into next open future slot
+            if _reschedule_missed(cfg, db, row):
+                logger.info("MISSED rescheduled: %s", label)
+                tg_mod.notify(cfg, f"⏰ Reel {label} miss ho gayi — agle khali slot me reschedule kar diya.")
+            else:
+                db_mod.set_status(db, row["id"], "missed", error="bahut late (tick band tha)")
+                tg_mod.notify(cfg, f"Reel {label} miss ho gayi (bahut late). Skip kar di.")
+                export_analytics_json(cfg, db)
+                state_push()
+            continue
+        if dry:
+            print(f"[dry-run] post hoti: {label}  {row['line1']} / {row['line2']}")
+            continue
+        if posted >= cfg["max_per_tick"]:
+            break
+
+        followers_before = ig_mod.fetch_followers_count(cfg, token)
+        if followers_before is not None:
+            db_mod.kv_set(db, "latest_followers_count", str(followers_before))
+            db_mod.kv_set(db, "latest_followers_at", _utcnow_iso())
+
+        was_retry = bool(row["retry_after"])
+        last_err = None
+        for attempt in range(1, 3):
+            db_mod.set_status(db, row["id"], "processing", attempts=row["attempts"] + attempt)
+            try:
+                fresh = db.execute("SELECT * FROM reels WHERE id=?", (row["id"],)).fetchone()
+                media, used_bgm = post_reel(cfg, db, token, fresh)
+                posted_ts = _utcnow_iso()
+                db_mod.set_status(
+                    db, row["id"], "done",
+                    media_id=str(media), bgm_file=used_bgm, error="",
+                    posted_at=posted_ts, followers_before=followers_before, retry_after=None,
+                )
+                _post_first_comment(cfg, db, token, fresh, str(media))
+                logger.info("DONE: %s -> %s (bgm=%s)", label, media, used_bgm)
+                export_analytics_json(cfg, db)
+                state_push()
+                if cfg.get("notify_on_post", True):
+                    retry_tag = " (Auto-Retry Recovered 🔄)" if was_retry else ""
+                    f_line = f"\nFollowers before: {followers_before:,}" if followers_before is not None else ""
+                    tg_mod.notify(
+                        cfg,
+                        f"Posted ✅{retry_tag} {label}\n{row['line1']} / {row['line2']}{f_line}",
+                        attach_btn=True,
+                    )
+                posted += 1
+                last_err = None
+                break
+            except ig_mod.TokenError as e:
+                db_mod.set_status(db, row["id"], "pending", error=str(e)[:200])
+                last = db_mod.kv_get(db, "token_err_alert_at")
+                if not last or _utcnow() - dt.datetime.fromisoformat(last) > dt.timedelta(hours=6):
+                    db_mod.kv_set(db, "token_err_alert_at", _utcnow_iso())
+                    tg_mod.notify(
+                        cfg,
+                        f"🚨 INSTAGRAM TOKEN INVALID/EXPIRE: {str(e)[:250]}\n"
+                        "Telegram me bhejo: /settoken NAYA_TOKEN",
+                    )
+                return
+            except Exception as e:
+                last_err = e
+                logger.warning("koshish %d/2 fail: %s", attempt, str(e)[:150])
+                if attempt < 2:
+                    # #159: exponential backoff with jitter
+                    backoff = 15 + random.uniform(0, 10) if attempt == 1 else 45 + random.uniform(0, 10)
+                    time.sleep(min(backoff, 60))
+
+        if last_err is not None:
+            total = db.execute("SELECT attempts FROM reels WHERE id=?",
+                               (row["id"],)).fetchone()["attempts"]
+            if total >= 8:
+                db_mod.set_status(db, row["id"], "failed", error=str(last_err)[:300], retry_after=None)
+                tg_mod.notify(cfg, f"❌ REEL FAIL (8 retries exhausted) {label}: {str(last_err)[:220]}")
+            else:
+                retry_at = (_utcnow() + dt.timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+                db_mod.set_status(db, row["id"], "pending", error=str(last_err)[:300], retry_after=retry_at)
+                tg_mod.notify(cfg, f"⏳ API Error on {label} — Auto-Retry Queue me daal diya (30 min baad dobara try hoga).")
+        time.sleep(3)
+
+
+def _reschedule_missed(cfg, db, row):
+    """#134: place a missed reel into the next open future slot."""
+    tz = ZoneInfo(cfg["timezone"])
+    today = _utcnow().astimezone(tz).date()
+    use_slots = list(cfg["weekend_slots"]) if today.weekday() >= 5 else list(cfg["slots"])
+    for d_off in range(1, 15):
+        day = (today + dt.timedelta(days=d_off)).isoformat()
+        for slot in use_slots:
+            if not db.execute("SELECT 1 FROM reels WHERE day=? AND slot=?", (day, slot)).fetchone():
+                h, m = map(int, slot.split(":"))
+                when = dt.datetime.fromisoformat(day).replace(hour=h, minute=m, tzinfo=tz)
+                db.execute(
+                    "UPDATE reels SET day=?, slot=?, publish_at=?, status='pending', "
+                    "error=NULL, retry_after=NULL, updated_at=? WHERE id=?",
+                    (day, slot, _iso_with_tz(when), _utcnow_iso(), row["id"]),
+                )
+                db.commit()
+                return True
+    return False
+
+
+# --------------------------------------------------------------------- comments (#7, #45, #93)
+def _post_first_comment(cfg, db, token, row, media_id):
+    msg = (row["first_comment"] or "").strip()
+    if not msg or not media_id or media_id == "already-published":
+        return
+    try:
+        res = ig_mod.ig_request("POST", cfg, token, f"{media_id}/comments",
+                                json={"message": msg[:2000]})
+        cid = res.get("id", "")
+        db.execute("UPDATE reels SET first_comment_id=? WHERE id=?", (cid, row["id"]))
+        db.commit()
+        logger.info("First comment posted on #%s: %s", row["id"], msg[:60])
+    except Exception as e:
+        logger.warning("first comment skip #%s: %s", row["id"], str(e)[:120])
+
+
+SPAM_BLOCKLIST = [
+    "promo", "dm me", "whatsapp", "telegram", "link", "bit.ly", "earn money",
+    "follow for follow", "buy now", "click here", "giveaway", "free followers",
+]
+
+
+def auto_reply_comments(cfg, db, dry=False):
+    """#7 contextual Gemini replies; #45 spam blocklist + dynamic cap; #93 auto-hide spam."""
+    if dry or not cfg.get("auto_reply_comments", True):
+        return 0
+    cutoff = _utcnow_iso_minus_days(2)  # last 48h
+    rows = db.execute(
+        "SELECT id, media_id FROM reels WHERE status='done' AND media_id IS NOT NULL "
+        "AND media_id != '' AND media_id != 'already-published' AND posted_at >= ? "
+        "ORDER BY posted_at DESC LIMIT 8",
+        (cutoff,),
+    ).fetchall()
+    if not rows:
+        return 0
+    if ig_mod.cb_paused():
+        logger.info("Circuit breaker paused — skipping comment replies")
+        return 0
+    token = current_token(cfg, db)
+    replied = 0
+    cap = 6
+    try:
+        recent_views = db.execute(
+            "SELECT COALESCE(MAX(views_live),0) FROM reels WHERE status='done'").fetchone()[0] or 0
+        if recent_views >= 10000:
+            cap = 12
+    except Exception:
+        pass
+    for r in rows:
+        if replied >= cap:
+            break
+        try:
+            data = ig_mod.ig_request("GET", cfg, token, f"{r['media_id']}/comments",
+                                     params={"fields": "id,text,username,from"})
+            for c in data.get("data", []):
+                if replied >= cap:
+                    break
+                cid = str(c.get("id", ""))
+                uname = (c.get("username") or (c.get("from") or {}).get("username") or "").lower()
+                ctext = (c.get("text") or "")
+                if not cid or uname == (cfg.get("brand_handle", "@lensbysatendra").lstrip("@").lower()):
+                    continue
+                if db.execute("SELECT 1 FROM replied_comments WHERE comment_id=?", (cid,)).fetchone():
+                    continue
+                # #45 spam blocklist + #93 auto-hide
+                if any(k in ctext.lower() for k in SPAM_BLOCKLIST):
+                    try:
+                        ig_mod.ig_request("POST", cfg, token, f"{cid}/hide", json={})
+                    except Exception:
+                        pass
+                    db.execute(
+                        "INSERT OR IGNORE INTO replied_comments(comment_id, media_id, replied_at) "
+                        "VALUES(?,?,?)",
+                        (cid, r["media_id"], _utcnow_iso()),
+                    )
+                    db.commit()
+                    logger.info("Auto-hidden spam comment %s on reel #%s", cid, r["id"])
+                    continue
+                # #7 contextual Gemini reply
+                reply_text = _gemini_contextual_reply(cfg, ctext, row)
+                try:
+                    ig_mod.ig_request("POST", cfg, token, f"{cid}/replies",
+                                      json={"message": reply_text})
+                except ig_mod.TokenError:
+                    raise
+                except Exception:
+                    reply_text = "Sach baat kaha aapne 🙌"
+                    ig_mod.ig_request("POST", cfg, token, f"{cid}/replies",
+                                      json={"message": reply_text})
+                db.execute(
+                    "INSERT OR IGNORE INTO replied_comments(comment_id, media_id, replied_at) "
+                    "VALUES(?,?,?)",
+                    (cid, r["media_id"], _utcnow_iso()),
+                )
+                db.commit()
+                replied += 1
+                logger.info("Auto-replied to @%s on reel #%s", uname, r["id"])
+                # #173 randomized 8-20s delay between replies
+                time.sleep(random.uniform(8, 20))
+        except ig_mod.TokenError:
+            raise
+        except Exception as e:
+            logger.warning("comment reply skip #%s: %s", r["id"], str(e)[:100])
+    return replied
+
+
+def _gemini_contextual_reply(cfg, comment_text, row):
+    """#7: short contextual Gemini reply referencing commenter text + reel quote."""
+    try:
+        from google import genai
+        key = os.environ.get("GEMINI_API_KEY", "")
+        if not key:
+            return "Sach baat kaha aapne 🙌"
+        client = genai.Client(api_key=key)
+        prompt = (
+            f"Reel quote: \"{row['line1']} {row['line2']}\"\n"
+            f"Commenter said: \"{comment_text}\"\n"
+            "Write a short, friendly, Hinglish Instagram reply (max 12 words) that "
+            "references their comment and the reel quote. Sound like a real person, "
+            "not a bot. No hashtags, no emoji spam."
+        )
+        resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+        text = (resp.text or "").strip().replace("\n", " ")
+        return text[:200] or "Sach baat kaha aapne 🙌"
+    except Exception:
+        return "Sach baat kaha aapne 🙌"
+
+
+# --------------------------------------------------------------------- story share (#32 cue)
+def _maybe_auto_story_share(cfg, db, token, row, live_views):
+    if row["story_shared_at"] or live_views is None:
+        return
+    avg_row = db.execute("SELECT AVG(views_24h) a FROM reels WHERE views_24h IS NOT NULL").fetchone()
+    avg_v = avg_row["a"] if avg_row and avg_row["a"] else 0
+    threshold = max(int(avg_v * 1.5), cfg["early_viral_views"])
+    if live_views < threshold:
+        return
+    story_caption = (
+        f"🔥 Ye line abhi sabse zyada resonate kar rahi hai...\n"
+        f"{row['line1']} {row['line2']}\nTap to watch full Reel 👆 {cfg.get('brand_handle', '@lensbysatendra')}"
+    )
+    shared_ok = False
+    try:
+        ig_id = cfg.get("ig_user_id") or "me"
+        with tempfile.TemporaryDirectory() as td:
+            png = os.path.join(td, "story.png")
+            mr_mod.create_quote_image(row["line1"], row["line2"], png, tag_text="TRENDING NOW 🔥")
+            img_url = ig_mod._cloudinary_upload(cfg, png,
+                                                f"lensstory_{row['id']}_{int(time.time())}")
+            sc = ig_mod.ig_request("POST", cfg, token, f"{ig_id}/media",
+                                   json={"media_type": "STORIES", "image_url": img_url})["id"]
+            _wait_finished(cfg, token, sc)
+            ig_mod.ig_request("POST", cfg, token, f"{ig_id}/media_publish",
+                              json={"creation_id": sc})
+            shared_ok = True
+    except Exception as e:
+        logger.warning("Auto-Story API fallback #%s: %s", row["id"], str(e)[:120])
+    db.execute("UPDATE reels SET story_shared_at=? WHERE id=?", (_utcnow_iso(), row["id"]))
+    db.commit()
+    link = row["permalink"] or ""
+    status_line = ("✅ Automatically Instagram Story par share kar diya!" if shared_ok
+                   else "⚡ Story API available nahi thi — neeche ready Story caption hai:")
+    tg_mod.notify(
+        cfg,
+        f"🔥 Early Viral Signal on Reel #{row['id']} ({live_views:,} views in <6h)!\n"
+        f"{status_line}\n\nReady Story Caption:\n{story_caption}\n{link}",
+        attach_btn=True,
+    )
+
+
+# --------------------------------------------------------------------- analytics (#71, #72)
+def _save_mode_metrics(db, row, mode, m, f_after, f_gain, now_iso):
+    suf = mode
+    eff = lambda k: m[k] if m[k] is not None else row[f"{k}_{suf}"]
+    vscore = ig_mod.calc_viral_rate_score(
+        eff("views"), eff("likes"), eff("comments"), eff("shares"), eff("saved"), f_gain)
+    if mode == "live":
+        db.execute(
+            "UPDATE reels SET views_live=COALESCE(?, views_live), likes_live=COALESCE(?, likes_live), "
+            "comments_live=COALESCE(?, comments_live), shares_live=COALESCE(?, shares_live), "
+            "saved_live=COALESCE(?, saved_live), reach_live=COALESCE(?, reach_live), "
+            "followers_live=?, followers_gain_live=?, live_tracked_at=?, updated_at=? WHERE id=?",
+            (m["views"], m["likes"], m["comments"], m["shares"], m["saved"], m["reach"],
+             f_after, f_gain, now_iso, now_iso, row["id"]),
+        )
+    else:
+        db.execute(
+            f"UPDATE reels SET views_{suf}=COALESCE(?, views_{suf}), likes_{suf}=COALESCE(?, likes_{suf}), "
+            f"comments_{suf}=COALESCE(?, comments_{suf}), shares_{suf}=COALESCE(?, shares_{suf}), "
+            f"saved_{suf}=COALESCE(?, saved_{suf}), reach_{suf}=COALESCE(?, reach_{suf}), "
+            f"followers_{suf}=?, followers_gain_{suf}=?, viral_score_{suf}=?, tracked_{suf}_at=COALESCE(tracked_{suf}_at, ?), "
+            "permalink=COALESCE(?, permalink), updated_at=? WHERE id=?",
+            (
+                m["views"], m["likes"], m["comments"], m["shares"], m["saved"], m["reach"],
+                f_after, f_gain, vscore, now_iso, m["permalink"], now_iso, row["id"],
+            ),
+        )
+    db.commit()
+    return vscore
+
+
+def track_analytics(cfg, db, dry=False):
+    """Live / 24h / 7d / #77 30d metrics + #71 avg_watch_time + #72 reach ratio."""
+    if dry:
+        return 0
+    now = _utcnow()
+    token = current_token(cfg, db)
+    current_followers = ig_mod.fetch_followers_count(cfg, token)
+    if current_followers is not None:
+        db_mod.kv_set(db, "latest_followers_count", str(current_followers))
+        db_mod.kv_set(db, "latest_followers_at", _utcnow_iso())
+
+    rows = db.execute(
+        "SELECT * FROM reels WHERE status='done' AND media_id IS NOT NULL "
+        "AND media_id != '' AND media_id != 'already-published' "
+        "AND (tracked_7d_at IS NULL OR (views_24h IS NULL AND tracked_24h_at IS NOT NULL) "
+        "OR (views_7d IS NULL AND tracked_7d_at IS NOT NULL) "
+        "OR (views_30d IS NULL AND tracked_30d_at IS NOT NULL)) "
+        "ORDER BY publish_at DESC"
+    ).fetchall()
+
+    jobs = []
+    for row in rows:
+        ref_ts = row["posted_at"] or row["publish_at"]
+        if not ref_ts:
+            continue
+        age_hours = (now - dt.datetime.fromisoformat(ref_ts)).total_seconds() / 3600.0
+        if row["tracked_24h_at"] is None and age_hours >= 24.0:
+            jobs.append((row, "24h", age_hours))
+        elif row["tracked_7d_at"] is None and age_hours >= 168.0:
+            jobs.append((row, "7d", age_hours))
+        elif row["tracked_30d_at"] is None and age_hours >= 720.0:  # #77 30-day snapshot
+            jobs.append((row, "30d", age_hours))
+        elif row["tracked_24h_at"] is None and age_hours >= 0.2:
+            jobs.append((row, "live", age_hours))
+        elif (
+            (row["tracked_24h_at"] is not None and row["views_24h"] is None and age_hours <= 168.0)
+            or (row["tracked_7d_at"] is not None and row["views_7d"] is None and age_hours <= 336.0)
+        ):
+            last_upd = row["updated_at"]
+            if not last_upd or (now - dt.datetime.fromisoformat(last_upd)).total_seconds() >= 7200:
+                mode = "7d" if (row["tracked_7d_at"] is not None and row["views_7d"] is None) else "24h"
+                jobs.append((row, mode, age_hours))
+
+    jobs.sort(key=lambda t: (0 if t[0]["views_live"] is None else 1, t[0]["live_tracked_at"] or ""))
+
+    ordered_posted = db.execute(
+        "SELECT id, followers_before FROM reels WHERE status='done' AND followers_before IS NOT NULL "
+        "ORDER BY COALESCE(posted_at, publish_at) ASC, id ASC"
+    ).fetchall()
+    next_followers_map = {}
+    for idx, pr in enumerate(ordered_posted):
+        if idx + 1 < len(ordered_posted):
+            next_followers_map[pr["id"]] = int(ordered_posted[idx + 1]["followers_before"])
+        elif current_followers is not None:
+            next_followers_map[pr["id"]] = int(current_followers)
+
+    updated = 0
+    any_views_ok = False
+    last_ins_err = None
+    for row, mode, age_hours in jobs[:24]:
+        try:
+            m = ig_mod.fetch_media_metrics(cfg, token, row["media_id"])
+        except ig_mod.TokenError:
+            raise
+        except Exception as e:
+            logger.warning("analytics skip #%s %s: %s", row["id"], mode, str(e)[:120])
+            continue
+
+        if m["views"] is not None or m["reach"] is not None:
+            any_views_ok = True
+        elif m.get("insights_error") and not last_ins_err:
+            last_ins_err = m["insights_error"]
+
+        f_before = row["followers_before"]
+        f_after = next_followers_map.get(row["id"])
+        f_gain = (f_after - int(f_before)) if (f_after is not None and f_before is not None) else None
+        vscore = _save_mode_metrics(db, row, mode, m, f_after, f_gain, _utcnow_iso())
+        if mode == "live" and 1.0 <= age_hours <= 6.0 and m["views"] is not None:
+            _maybe_auto_story_share(cfg, db, token, row, m["views"])
+        updated += 1
+        logger.info("ANALYTICS [%s] #%s: views=%s likes=%s f_gain=%s viral=%s",
+                    mode, row["id"], m["views"], m["likes"], f_gain, vscore)
+        if mode in ("24h", "7d") and m["views"] is not None and row["topic"]:
+            _sheet_webhook_update(cfg, row["topic"], "Used", m["views"])
+
+    if any_views_ok:
+        db_mod.kv_set(db, "last_insights_error", "")
+    elif last_ins_err:
+        db_mod.kv_set(db, "last_insights_error", last_ins_err)
+        today = now.date().isoformat()
+        if db_mod.kv_get(db, "insights_alert_day") != today:
+            db_mod.kv_set(db, "insights_alert_day", today)
+            tg_mod.notify(
+                cfg,
+                "⚠️ Instagram Views/Insights fetch fail ho raha hai (Likes/Comments/Followers aa rahe hain).\n"
+                f"API Error: {last_ins_err[:260]}\n"
+                "Check karo ki IG token me 'instagram_business_manage_insights' permission enabled hai.",
+                attach_btn=True,
+            )
+    return updated
+
+
+# --------------------------------------------------------------------- weekly digest + alerts (#80, #99, #150)
+def weekly_digest(cfg, db, dry=False):
+    """#80: Sunday Weekly Growth Digest comparing WoW views, shares, saves, best slot, worst topic."""
+    if dry:
+        return
+    tz = ZoneInfo(cfg["timezone"])
+    local = _utcnow().astimezone(tz)
+    if local.weekday() != 6 or local.hour < 21:
+        return
+    week_key = local.strftime("%Y-W%W")
+    if db_mod.kv_get(db, "digest_week") == week_key:
+        return
+    now = _utcnow()
+    week_ago = now - dt.timedelta(days=7)
+    prev_week_ago = now - dt.timedelta(days=14)
+
+    def agg(after, before):
+        row = db.execute(
+            "SELECT COALESCE(SUM(views_7d),0) v, COALESCE(SUM(shares_7d),0) s, "
+            "COALESCE(SUM(saved_7d),0) sv, COALESCE(SUM(followers_gain_7d),0) fg, COUNT(*) n "
+            "FROM reels WHERE status='done' AND tracked_7d_at >= ? AND tracked_7d_at < ?",
+            (after.isoformat(), before.isoformat()),
+        ).fetchone()
+        return row
+
+    cur = agg(week_ago, now)
+    prev = agg(prev_week_ago, week_ago)
+
+    best_slot = db.execute(
+        "SELECT slot, AVG(COALESCE(viral_score_7d,0)) a FROM reels WHERE status='done' "
+        "AND tracked_7d_at >= ? GROUP BY slot ORDER BY a DESC LIMIT 1",
+        (week_ago.isoformat(),),
+    ).fetchone()
+    worst_topic = db.execute(
+        "SELECT topic, AVG(COALESCE(viral_score_7d,0)) a FROM reels WHERE status='done' "
+        "AND tracked_7d_at >= ? AND topic IS NOT NULL AND topic != '' GROUP BY topic ORDER BY a ASC LIMIT 1",
+        (week_ago.isoformat(),),
+    ).fetchone()
+
+    def pct(new, old):
+        return (new - old) / old * 100.0 if old else 0.0
+
+    lines = [
+        f"📊 Weekly Growth Digest ({week_key})",
+        f"This week: views={cur['v']:,} shares={cur['s']:,} saves={cur['sv']:,} follow={cur['fg']:,} reels={cur['n']}",
+        f"WoW views: {pct(cur['v'], prev['v']):+.1f}% | shares: {pct(cur['s'], prev['s']):+.1f}% | saves: {pct(cur['sv'], prev['sv']):+.1f}%",
+    ]
+    if best_slot:
+        lines.append(f"Best slot: {best_slot['slot']} (avg viral {best_slot['a']:.0f})")
+    if worst_topic:
+        lines.append(f"Worst topic: {worst_topic['topic'] or '—'} (avg viral {worst_topic['a']:.0f})")
+    tg_mod.notify(cfg, "\n".join(lines), attach_btn=True)
+    db_mod.kv_set(db, "digest_week", week_key)
+
+
+def reach_drop_alert(cfg, db, dry=False):
+    """#99: rolling 7-day median views vs 30-day baseline; Yellow/Red alert on >60% drop."""
+    if dry:
+        return
+    now = _utcnow()
+    today = now.date().isoformat()
+    if db_mod.kv_get(db, "reach_drop_day") == today:
+        return
+    pct_threshold = cfg["reach_drop_alert_pct"]
+    days = cfg["reach_drop_window_days"]
+    rows = db.execute(
+        "SELECT views_7d FROM reels WHERE status='done' AND views_7d IS NOT NULL "
+        "AND tracked_7d_at >= ? ORDER BY views_7d",
+        (_utcnow_iso_minus_days(days * 4),),
+    ).fetchall()
+    if len(rows) < 5:
+        db_mod.kv_set(db, "reach_drop_day", today)
+        return
+    views = sorted([r["views_7d"] for r in rows if r["views_7d"] is not None])
+    median_7d = views[len(views) // 2]
+    baseline = views[: max(1, len(views) // 2)]
+    base_median = baseline[len(baseline) // 2] if baseline else median_7d
+    if base_median <= 0:
+        db_mod.kv_set(db, "reach_drop_day", today)
+        return
+    drop_pct = (base_median - median_7d) / base_median * 100.0
+    if drop_pct >= pct_threshold:
+        level = "🔴 RED" if drop_pct >= 75 else "🟡 YELLOW"
+        db_mod.kv_set(db, "reach_drop_day", today)
+        tg_mod.notify(
+            cfg,
+            f"{level} Reach-Drop Alert: 7d median views {median_7d:,} vs 30d baseline {base_median:,} "
+            f"({drop_pct:.0f}% drop). Consider format/mood pivot.",
+        )
+
+
+def engagement_decay_alert(cfg, db, dry=False):
+    """#150: alert when engagement rate drops >35% for 2 consecutive weeks."""
+    if dry:
+        return
+    tz = ZoneInfo(cfg["timezone"])
+    local = _utcnow().astimezone(tz)
+    if local.weekday() != 6 or local.hour < 21:
+        return
+    today = local.strftime("%Y-W%W")
+    if db_mod.kv_get(db, "engagement_decay_week") == today:
+        return
+    now = _utcnow()
+
+    def er(after, before):
+        row = db.execute(
+            "SELECT COALESCE(SUM(likes_7d)+SUM(comments_7d)+SUM(shares_7d),0) e, "
+            "COALESCE(SUM(reach_7d),0) r FROM reels WHERE status='done' "
+            "AND tracked_7d_at >= ? AND tracked_7d_at < ?",
+            (after.isoformat(), before.isoformat()),
+        ).fetchone()
+        e, r = row["e"], row["r"]
+        return (e / r * 100.0) if r else 0.0
+
+    cur = er(now - dt.timedelta(days=7), now)
+    prev = er(now - dt.timedelta(days=14), now - dt.timedelta(days=7))
+    db_mod.kv_set(db, "engagement_decay_week", today)
+    if prev > 0 and cur < prev * (1 - cfg["engagement_decay_pct"] / 100.0):
+        db_mod.kv_set(db, "engagement_decay_alerted", "1")
+        tg_mod.notify(
+            cfg,
+            f"📉 Engagement-Rate Decay Alert: {prev:.1f}% -> {cur:.1f}% "
+            f"(>{cfg['engagement_decay_pct']}% drop). Strategy pivot suggested.",
+        )
+
+
+# --------------------------------------------------------------------- health / summary / prune / export / backup
+def check_posting_health(cfg, db, dry=False):
+    if dry or db_mod.kv_get(db, "paused", "0") == "1":
+        return
+    r = db.execute("SELECT MAX(posted_at) lp FROM reels WHERE status='done'").fetchone()
+    if not r or not r["lp"]:
+        return
+    gap_h = (_utcnow() - dt.datetime.fromisoformat(r["lp"])).total_seconds() / 3600.0
+    if gap_h >= 12.0:
+        last_alert = db_mod.kv_get(db, "health_alert_at")
+        if not last_alert or (_utcnow() - dt.datetime.fromisoformat(last_alert)).total_seconds() >= 6 * 3600:
+            db_mod.kv_set(db, "health_alert_at", _utcnow_iso())
+            tg_mod.notify(
+                cfg,
+                f"🚨 RED ALERT (Health Check): Pichle {gap_h:.1f} ghante se koi reel post nahi hui!\n"
+                "GitHub Actions log ya /status check karo.",
+                attach_btn=True,
+            )
+
+
+def daily_summary(cfg, db):
+    tz = ZoneInfo(cfg["timezone"])
+    local = _utcnow().astimezone(tz)
+    today = local.date().isoformat()
+    if local.hour < 23 or db_mod.kv_get(db, "summary_day") == today:
+        return
+    c = {r["status"]: r["n"] for r in db.execute(
+        "SELECT status, COUNT(*) n FROM reels WHERE day=? GROUP BY status", (today,))}
+    tomorrow = (local.date() + dt.timedelta(days=1)).isoformat()
+    nxt = db.execute("SELECT COUNT(*) n FROM reels WHERE day=? AND status='pending'",
+                     (tomorrow,)).fetchone()["n"]
+    cutoff_24h = _utcnow_iso_minus_days(1)
+    agg = db.execute(
+        "SELECT COUNT(*) n, COALESCE(SUM(views_24h),0) v, COALESCE(SUM(likes_24h),0) l, "
+        "COALESCE(SUM(comments_24h),0) cm, COALESCE(SUM(followers_gain_24h),0) fg "
+        "FROM reels WHERE tracked_24h_at >= ?", (cutoff_24h,)
+    ).fetchone()
+    analytics_line = ""
+    if agg and agg["n"] > 0:
+        fg_sign = "+" if agg["fg"] >= 0 else ""
+        analytics_line = (
+            f"\n\n📊 24h Analytics ({agg['n']} reels):"
+            f"\nViews: {agg['v']:,} | Likes: {agg['l']:,} | Comments: {agg['cm']:,} | Follow: {fg_sign}{agg['fg']}"
+        )
+    tg_mod.notify(
+        cfg,
+        f"Aaj ka summary ({_fmt_ddmmyyyy(today)}):\n"
+        f"Post hui: {c.get('done', 0)} | Fail: {c.get('failed', 0)} | Miss: {c.get('missed', 0)}\n"
+        f"Kal ke liye schedule: {nxt} reels{analytics_line}",
+        attach_btn=True,
+    )
+    db_mod.kv_set(db, "summary_day", today)
+
+
+def export_analytics_json(cfg, db, out_path=None):
+    out_path = out_path or ANALYTICS_JSON_PATH
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    rows = db.execute("SELECT * FROM reels ORDER BY day DESC, slot ASC, id ASC").fetchall()
+
+    latest_f_raw = db_mod.kv_get(db, "latest_followers_count")
+    cur_f_int = int(latest_f_raw) if latest_f_raw and latest_f_raw.isdigit() else None
+    ordered_f = db.execute(
+        "SELECT id, followers_before FROM reels WHERE status='done' AND followers_before IS NOT NULL "
+        "ORDER BY COALESCE(posted_at, publish_at) ASC, id ASC"
+    ).fetchall()
+    clean_f_gain = {}
+    clean_f_after = {}
+    for idx, pr in enumerate(ordered_f):
+        fb = int(pr["followers_before"])
+        fa = int(ordered_f[idx + 1]["followers_before"]) if (idx + 1 < len(ordered_f)) else cur_f_int
+        if fa is not None:
+            clean_f_after[pr["id"]] = fa
+            clean_f_gain[pr["id"]] = fa - fb
+
+    day_counters = {}
+    reels_out = []
+    backup_quotes = []
+    last_post_at = None
+    for r in rows:
+        day = r["day"] or ""
+        day_counters[day] = day_counters.get(day, 0) + 1
+        rnum = day_counters[day]
+        if r["posted_at"] and (not last_post_at or r["posted_at"] > last_post_at):
+            last_post_at = r["posted_at"]
+        # #169 badges: source_reel_id=REMIX, evergreen_reposted_at=60D, else ORIG
+        badge = "ORIG"
+        if r["source_reel_id"]:
+            badge = "REMIX"
+        elif r["evergreen_reposted_at"]:
+            badge = "60D"
+        reels_out.append({
+            "id": r["id"], "day": day, "date_display": _fmt_ddmmyyyy(day),
+            "slot": r["slot"] or "", "reel_num": rnum, "reel_label": f"#{rnum:02d}",
+            "line1": r["line1"] or "", "line2": r["line2"] or "", "topic": r["topic"] or "",
+            "mood": r["mood"] or "", "bgm_file": r["bgm_file"] or "",
+            "reel_format": r["reel_format"] or "standard", "badge": badge,
+            "status": r["status"] or "pending", "media_id": r["media_id"],
+            "permalink": r["permalink"], "publish_at": r["publish_at"], "posted_at": r["posted_at"],
+            "error": r["error"] or "",  # #170 error field for Mini App error viewer
+            "followers_before": r["followers_before"],
+            "metrics_live": {
+                "views": r["views_live"], "likes": r["likes_live"], "comments": r["comments_live"],
+                "shares": r["shares_live"], "saved": r["saved_live"], "reach": r["reach_live"],
+                "avg_watch_time_ms": r["avg_watch_time_ms"],  # #71
+                "followers_after": clean_f_after.get(r["id"], r["followers_live"]),
+                "follower_increase": clean_f_gain.get(r["id"], r["followers_gain_live"]),
+                "tracked_at": r["live_tracked_at"],
+            },
+            "metrics_24h": {
+                "views": r["views_24h"] if r["tracked_24h_at"] else r["views_live"],
+                "likes": r["likes_24h"] if r["tracked_24h_at"] else r["likes_live"],
+                "comments": r["comments_24h"] if r["tracked_24h_at"] else r["comments_live"],
+                "shares": r["shares_24h"] if r["tracked_24h_at"] else r["shares_live"],
+                "saved": r["saved_24h"] if r["tracked_24h_at"] else r["saved_live"],
+                "reach": r["reach_24h"] if r["tracked_24h_at"] else r["reach_live"],
+                "followers_after": clean_f_after.get(r["id"], r["followers_24h"] if r["tracked_24h_at"] else r["followers_live"]),
+                "follower_increase": clean_f_gain.get(r["id"], r["followers_gain_24h"] if r["tracked_24h_at"] else r["followers_gain_live"]),
+                "viral_score": r["viral_score_24h"],
+                "is_live_preview": not bool(r["tracked_24h_at"]) and bool(r["live_tracked_at"]),
+                "tracked_at": r["tracked_24h_at"] or r["live_tracked_at"],
+            },
+            "metrics_7d": {
+                "views": r["views_7d"], "likes": r["likes_7d"], "comments": r["comments_7d"],
+                "shares": r["shares_7d"], "saved": r["saved_7d"], "reach": r["reach_7d"],
+                "followers_after": clean_f_after.get(r["id"], r["followers_7d"]) if r["tracked_7d_at"] else None,
+                "follower_increase": clean_f_gain.get(r["id"], r["followers_gain_7d"]) if r["tracked_7d_at"] else None,
+                "viral_score": r["viral_score_7d"], "tracked_at": r["tracked_7d_at"],
+            },
+            "metrics_30d": {  # #77
+                "views": r["views_30d"], "likes": r["likes_30d"], "comments": r["comments_30d"],
+                "shares": r["shares_30d"], "saved": r["saved_30d"], "reach": r["reach_30d"],
+                "viral_score": r["viral_score_30d"], "tracked_at": r["tracked_30d_at"],
+            },
+        })
+        backup_quotes.append({
+            "id": r["id"], "day": day, "topic": r["topic"],
+            "line1": r["line1"], "line2": r["line2"], "caption": r["caption"],
+            "status": r["status"], "views_24h": r["views_24h"], "views_7d": r["views_7d"],
+        })
+
+    latest_f = db_mod.kv_get(db, "latest_followers_count")
+    days_left = _token_days_left(db)
+    ins_err = (db_mod.kv_get(db, "last_insights_error", "") or "").strip() or None
+    payload = {
+        "version": VERSION, "account": cfg.get("brand_handle", "@lensbysatendra"),
+        "bot_username": (cfg.get("telegram_bot_username") or "").lstrip("@"),
+        "timezone": cfg.get("timezone", "Asia/Kolkata"),
+        "generated_at": _utcnow_iso(), "last_post_at": last_post_at,
+        "paused": db_mod.kv_get(db, "paused", "0") == "1",
+        "current_followers": int(latest_f) if latest_f and latest_f.isdigit() else None,
+        "token_days_left": days_left,
+        "token_expiry_warning": (days_left is not None and days_left <= 10),
+        "insights_error": ins_err,
+        "reels": reels_out,
+    }
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+    with open(QUOTES_BACKUP_PATH, "w", encoding="utf-8") as bf:
+        json.dump(backup_quotes, bf, ensure_ascii=False, indent=2)
+    logger.info("Analytics JSON + quotes_backup.json export hue (%d reels)", len(reels_out))
+    return out_path
+
+
+def weekly_telegram_backup(cfg, db, dry=False):
+    if dry:
+        return
+    tz = ZoneInfo(cfg["timezone"])
+    local = _utcnow().astimezone(tz)
+    week_key = local.strftime("%Y-W%W")
+    if local.weekday() != 6 or local.hour < 21 or db_mod.kv_get(db, "backup_week") == week_key:
+        return
+    export_analytics_json(cfg, db)
+    tg_mod.send_document(cfg, DB_PATH, f"☁️ Weekly DB Backup ({week_key})")
+    tg_mod.send_document(cfg, ANALYTICS_JSON_PATH, f"📊 Weekly Analytics JSON ({week_key})")
+    tg_mod.send_document(cfg, QUOTES_BACKUP_PATH, f"📝 Weekly Quotes Backup ({week_key})")
+    db_mod.kv_set(db, "backup_week", week_key)
+
+
+# --------------------------------------------------------------------- sunday best-of (#149)
+def sunday_best_of(cfg, db, dry=False):
+    if dry:
+        return
+    tz = ZoneInfo(cfg["timezone"])
+    local = _utcnow().astimezone(tz)
+    if local.weekday() != 6 or local.hour < 20:
+        return
+    week_key = local.strftime("%Y-W%W")
+    if db_mod.kv_get(db, "bestof_week") == week_key:
+        return
+    cutoff = _utcnow_iso_minus_days(7)
+    top = db.execute(
+        "SELECT id, line1, line2, topic, COALESCE(viral_score_7d, viral_score_24h, 0) vs "
+        "FROM reels WHERE status='done' AND posted_at >= ? ORDER BY vs DESC LIMIT 3",
+        (cutoff,),
+    ).fetchall()
+    if not top:
+        return
+    captions = "\n".join(f"• {r['line1']} / {r['line2']}" for r in top)
+    tg_mod.notify(
+        cfg,
+        f"🏆 Sunday Best-of ({week_key}): Top weekly winners\n{captions}\n"
+        "Pin these 3 reels on your profile (#183 reminder).",
+    )
+    db_mod.kv_set(db, "bestof_week", week_key)
+
+
+# --------------------------------------------------------------------- evergreen reposts (#23, #176)
+def queue_evergreen_reposts(cfg, db, dry=False):
+    if dry:
+        return 0
+    cutoff = _utcnow_iso_minus_days(60)
+    winners = db.execute(
+        "SELECT * FROM reels WHERE status='done' AND posted_at <= ? "
+        "AND evergreen_reposted_at IS NULL "
+        "AND (COALESCE(views_7d, views_24h, 0) >= 10000 OR COALESCE(followers_gain_7d, followers_gain_24h, 0) >= 20) "
+        "ORDER BY COALESCE(views_7d, views_24h, 0) DESC LIMIT 1",
+        (cutoff,),
+    ).fetchall()
+    if not winners:
+        return 0
+    tz = ZoneInfo(cfg["timezone"])
+    today = _utcnow().astimezone(tz).date()
+    use_slots = list(cfg["weekend_slots"]) if today.weekday() >= 5 else list(cfg["slots"])
+    queued = 0
+    for w in winners:
+        placed = False
+        for d_off in range(1, 7):
+            day = (today + dt.timedelta(days=d_off)).isoformat()
+            for slot in use_slots:
+                if not db.execute("SELECT 1 FROM reels WHERE day=? AND slot=?", (day, slot)).fetchone():
+                    h, m = map(int, slot.split(":"))
+                    when = dt.datetime.fromisoformat(day).replace(hour=h, minute=m, tzinfo=tz)
+                    # #23 / #176: fresh caption + new BGM; duplicate-caption guard
+                    new_caption = f"Throwback: {w['line1']} {w['line2']}\n\n#{w['topic'] or 'mindset'} #reelsindia"
+                    if db_mod.is_duplicate_caption(db, new_caption):
+                        new_caption = f"{w['line1']} {w['line2']} — purana lekin aaj bhi sach. #{w['topic'] or 'mindset'}"
+                    db_mod.record_caption_hash(db, new_caption)
+                    db.execute(
+                        "INSERT INTO reels(day,slot,line1,line2,caption,publish_at,status,updated_at,"
+                        "topic,mood,exclude_bgm,reel_format,tag_text,first_comment,source_reel_id) "
+                        "VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?)",
+                        (
+                            day, slot, w["line1"], w["line2"], new_caption, _iso_with_tz(when),
+                            _utcnow_iso(), w["topic"], w["mood"], w["bgm_file"], w["reel_format"] or "standard",
+                            w["tag_text"] or "REMINDER", w["first_comment"] or "", w["id"],
+                        ),
+                    )
+                    db.execute("UPDATE reels SET evergreen_reposted_at=? WHERE id=?",
+                               (_utcnow_iso(), w["id"]))
+                    db.commit()
+                    tg_mod.notify(
+                        cfg,
+                        f"♻️ 60-Day Evergreen Repost queued: Reel #{w['id']} -> {_fmt_ddmmyyyy(day)} {slot} (naye BGM ke saath)",
+                    )
+                    queued += 1
+                    placed = True
+                    break
+            if placed:
+                break
+    return queued
+
+
+# --------------------------------------------------------------------- remix scheduling (#139)
+def _schedule_remix_reel(cfg, db, source_id):
+    row = db.execute("SELECT * FROM reels WHERE id=?", (source_id,)).fetchone()
+    if not row:
+        return f"Reel #{source_id} database me nahi mili."
+    remixed = mr_mod.remix_quote(row["line1"], row["line2"], topic=row["topic"] or "")
+    tz = ZoneInfo(cfg["timezone"])
+    today = _utcnow().astimezone(tz).date()
+    use_slots = list(cfg["weekend_slots"]) if today.weekday() >= 5 else list(cfg["slots"])
+    # #139: priority bump — try the very next pending slot first
+    for d_off in range(0, 15):
+        day = (today + dt.timedelta(days=d_off)).isoformat()
+        for slot in use_slots:
+            existing = db.execute(
+                "SELECT * FROM reels WHERE day=? AND slot=? AND status='pending'", (day, slot)).fetchone()
+            if not existing:
+                h, m = map(int, slot.split(":"))
+                when = dt.datetime.fromisoformat(day).replace(hour=h, minute=m, tzinfo=tz)
+                if when <= _utcnow():
+                    continue
+                db.execute(
+                    "INSERT INTO reels(day,slot,line1,line2,caption,publish_at,status,updated_at,"
+                    "topic,mood,reel_format,tag_text,first_comment,source_reel_id) "
+                    "VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)",
+                    (
+                        day, slot, remixed["line1"].strip(), remixed["line2"].strip(),
+                        remixed["caption"].strip(), _iso_with_tz(when), _utcnow_iso(),
+                        row["topic"] or "Remix", mr_mod.detect_mood(row["topic"] or ""),
+                        remixed.get("reel_format", "standard"),
+                        f"{remixed.get('tag_type', 'REMINDER')} #{source_id}R",
+                        remixed.get("first_comment", ""), source_id,
+                    ),
+                )
+                db.commit()
+                return (
+                    f"♻️ Remix scheduled for {_fmt_ddmmyyyy(day)} {slot}!\n"
+                    f"New Quote: {remixed['line1']} / {remixed['line2']}"
+                )
+            # displace: push the existing pending quote one day ahead (only on first pass)
+            if d_off == 0:
+                nxt_day = (today + dt.timedelta(days=1)).isoformat()
+                db.execute(
+                    "UPDATE reels SET day=?, publish_at=?, updated_at=? WHERE id=?",
+                    (nxt_day, _utcnow_iso(), existing["id"]),
+                )
+                db.commit()
+    return "Agle 14 dino me koi khali slot nahi mila."
+
+
+# --------------------------------------------------------------------- cloudinary helpers
+def _sign(params, secret):
+    s = "&".join(f"{k}={params[k]}" for k in sorted(params))
+    return hashlib.sha1((s + secret).encode()).hexdigest()
+
+
+def cloudinary_upload(cfg, path, public_id, timeout=300):
+    ts = str(int(time.time()))
+    params = {"public_id": public_id, "timestamp": ts}
+    url = f"https://api.cloudinary.com/v1_1/{cfg['cloudinary_cloud_name']}/video/upload"
+    with open(path, "rb") as f:
+        r = requests.post(
+            url,
+            data={**params, "api_key": cfg["cloudinary_api_key"],
+                  "signature": _sign(params, cfg["cloudinary_api_secret"])},
+            files={"file": f},
+            timeout=timeout,
+        )
+    if r.status_code >= 400:
+        raise RuntimeError(f"Cloudinary upload error: {r.text[:300]}")
+    return r.json()["secure_url"]
+
+
+def cloudinary_delete(cfg, public_id):
+    ts = str(int(time.time()))
+    params = {"public_id": public_id, "timestamp": ts}
+    try:
+        requests.post(
+            f"https://api.cloudinary.com/v1_1/{cfg['cloudinary_cloud_name']}/video/destroy",
+            data={**params, "api_key": cfg["cloudinary_api_key"],
+                  "signature": _sign(params, cfg["cloudinary_api_secret"])},
+            timeout=60,
+        )
+    except Exception as e:
+        # #158: log failed deletes instead of silent pass
+        logger.warning("Cloudinary delete failed for %s: %s", public_id, str(e)[:200])
+
+
+# expose to ig_api (it imports main_mod lazily to avoid cycles)
+ig_mod._cloudinary_upload = cloudinary_upload
+ig_mod._cloudinary_delete = cloudinary_delete
+
+
+# --------------------------------------------------------------------- token days left
+def _token_days_left(db):
+    at = db_mod.kv_get(db, "ig_token_at")
+    if not at:
+        return None
+    try:
+        age = (_utcnow() - dt.datetime.fromisoformat(at)).days
+        return max(0, 60 - age)
+    except Exception:
+        return None
+
+
+# --------------------------------------------------------------------- main tick
+def run_tick(cfg, quotes_file=None, dry=False):
+    global _SHUTDOWN
+    _SHUTDOWN = False
+    _install_signal_handlers()  # #160 graceful SIGTERM handling
+
+    path = DB_PATH
+    if dry:
+        tmp = tempfile.mkdtemp()
+        path = os.path.join(tmp, "schedule.db")
+        if os.path.exists(DB_PATH):
+            shutil.copy(DB_PATH, path)
+    if not dry:
+        state_pull()  # #151: raises on fetch failure to protect DB
+    db = db_mod.open_db(path)
+    try:
+        db.execute("UPDATE reels SET status='pending' WHERE status='processing'")
+        db.commit()
+        tg_mod.poll_telegram_commands(cfg, db, dry)  # #88/#110/#180
+        tok = current_token(cfg, db)
+        cfg["_host"] = resolve_host(cfg, db, tok, dry)
+        maybe_refresh_token(cfg, db, dry)
+        run_sunday_learning(cfg, db, dry)
+        queue_evergreen_reposts(cfg, db, dry)
+        try:
+            fill_schedule(cfg, db, quotes_file) if (quotes_file or not dry) else None
+        except Exception as e:
+            tg_mod.notify(cfg, f"Quotes generate nahi hue: {str(e)[:250]}")
+        publish_due(cfg, db, dry)
+        if not dry:
+            try:
+                track_analytics(cfg, db, dry=False)
+            except ig_mod.TokenError as e:
+                logger.warning("ANALYTICS TOKEN ERROR: %s", e)
+            except Exception as e:
+                logger.warning("Analytics error: %s", str(e)[:200])
+            try:
+                auto_reply_comments(cfg, db, dry=False)
+            except ig_mod.TokenError as e:
+                logger.warning("COMMENT TOKEN ERROR: %s", e)
+            except Exception as e:
+                logger.warning("Comment error: %s", str(e)[:200])
+            check_posting_health(cfg, db, dry=False)
+            daily_summary(cfg, db)
+            weekly_digest(cfg, db, dry=False)      # #80
+            reach_drop_alert(cfg, db, dry=False)    # #99
+            engagement_decay_alert(cfg, db, dry=False)  # #150
+            weekly_telegram_backup(cfg, db, dry=False)
+            sunday_best_of(cfg, db, dry=False)      # #149
+            db_mod.prune(db, cfg["retention_days"])  # #153 replied_comments prune
+            export_analytics_json(cfg, db)
+    finally:
+        db.close()
+    if not dry and not _SHUTDOWN and not state_push():
+        tg_mod.notify(cfg, "STATE SAVE FAIL: 'state' branch par push nahi hua.")

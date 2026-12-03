@@ -1,0 +1,222 @@
+{
+  "brand_handle": "@lensbysatendra",
+  "version": "v10",
+  "canvas": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 60,
+    "safe_band_top": 420,
+    "safe_band_bottom": 1450,
+    "margins": {
+      "left": 96,
+      "right": 165
+    }
+  },
+  "colors": {
+    "white": [255, 255, 255],
+    "grey": [150, 150, 150],
+    "peach": [217, 139, 106],
+    "dark_tag_bg": [28, 16, 20],
+    "background": [10, 10, 13],
+    "mood_palettes": {
+      "dark": {
+        "accent": [214, 31, 58],
+        "accent_hex": "#D61F3A",
+        "gradient_start": [20, 10, 15],
+        "gradient_end": [10, 10, 13]
+      },
+      "motivation": {
+        "accent": [255, 165, 0],
+        "accent_hex": "#FFA500",
+        "gradient_start": [25, 15, 10],
+        "gradient_end": [10, 10, 13]
+      },
+      "sad": {
+        "accent": [100, 149, 237],
+        "accent_hex": "#6495ED",
+        "gradient_start": [10, 10, 20],
+        "gradient_end": [10, 10, 13]
+      },
+      "peace": {
+        "accent": [60, 179, 113],
+        "accent_hex": "#3CB371",
+        "gradient_start": [10, 20, 10],
+        "gradient_end": [10, 10, 13]
+      },
+      "heartbreak": {
+        "accent": [220, 20, 60],
+        "accent_hex": "#DC143C",
+        "gradient_start": [20, 10, 10],
+        "gradient_end": [10, 10, 13]
+      }
+    }
+  },
+  "fonts": {
+    "bold": "Poppins-Bold.ttf",
+    "medium": "Poppins-Medium.ttf",
+    "regular": "Poppins-Regular.ttf",
+    "emoji_candidates": [
+      "NotoColorEmoji.ttf",
+      "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+      "C:\\Windows\\Fonts\\seguiemj.ttf",
+      "/System/Library/Fonts/Apple Color Emoji.ttc"
+    ]
+  },
+  "render": {
+    "max_text_width_ratio": 0.72,
+    "min_font_size": 46,
+    "max_lines_per_block": 2,
+    "word_wrap": true,
+    "supersample_factor": 2,
+    "emoji_scale_factor": 0.95,
+    "fade_in_duration": 0,
+    "fade_out_duration": 0.4,
+    "zoom_hook_frames": 15,
+    "zoom_start_scale": 1.05,
+    "zoom_end_scale": 1.00,
+    "vignette_enabled": true,
+    "vignette_strength": 0.3,
+    "noise_level": 2,
+    "drop_shadow": {
+      "enabled": true,
+      "offset": [2, 2],
+      "blur": 4,
+      "opacity": 0.4
+    },
+    "pill_corner_radius": 12,
+    "pill_padding": [22, 14],
+    "tension_cue": {
+      "enabled": true,
+      "type": "progress_bar",
+      "color": [214, 31, 58],
+      "height": 4,
+      "y_position": 1400
+    }
+  },
+  "audio": {
+    "loudnorm": "I=-14:TP=-1.5:LRA=11",
+    "bitrate": "128k",
+    "maxrate": "6M",
+    "bufsize": "12M",
+    "fade_in_duration": 1.6,
+    "fade_out_duration": 0.4,
+    "random_start_offset": true,
+    "beat_drop_sync": true,
+    "bgm_meta_file": "bgm/bgm_meta.json"
+  },
+  "video": {
+    "codec": "libx264",
+    "preset": "veryfast",
+    "crf": 20,
+    "pix_fmt": "yuv420p",
+    "movflags": "+faststart",
+    "threads": 0
+  },
+  "formats": {
+    "standard": {
+      "weight": 0.45,
+      "duration_range": [6, 11],
+      "description": "2-line quote with beat drop reveal"
+    },
+    "split": {
+      "weight": 0.15,
+      "duration_range": [6, 8],
+      "description": "2-slide carousel: Part 1 / Part 2"
+    },
+    "list3": {
+      "weight": 0.20,
+      "duration_range": [7, 9],
+      "description": "3-bullet listicle revealed sequentially"
+    },
+    "carousel5": {
+      "weight": 0.10,
+      "duration_range": [10, 15],
+      "description": "5-slide photo carousel"
+    },
+    "question": {
+      "weight": 0.10,
+      "duration_range": [6, 8],
+      "description": "Interactive fill-in-the-blank / question format"
+    }
+  },
+  "hooks": {
+    "archetypes": [
+      "Confession",
+      "Contrarian Truth",
+      "Unspoken Rule",
+      "Nostalgia",
+      "Micro-story",
+      "Hot Take",
+      "Question"
+    ],
+    "batch_distribution": {
+      "Confession": 3,
+      "Contrarian Truth": 3,
+      "Unspoken Rule": 3,
+      "Nostalgia": 3
+    }
+  },
+  "seo": {
+    "hashtag_tiers": {
+      "broad": ["reelsindia", "hindiquotes", "mindset", "motivation", "selfgrowth"],
+      "mid": ["deepquotes", "relatable", "lifequotes", "silentwisdom", "darkpsychology"],
+      "niche": ["overthinkingrelatable", "middleclassmindset", "silentgrind", "stoicmindset", "healingjourney"]
+    },
+    "hinglish_phrases": [
+      "shayari", "zindagi", "relatable", "hindiquotes", "deepquotes",
+      "sach", "kadwa sach", "life lessons", "mindset shift"
+    ],
+    "banned_tags": ["f4f", "l4l", "followforfollow", "likeforlike", "spam", "bot", "promo", "advertisement", "giveaway"],
+    "per_reel": {"broad": 2, "mid": 2, "niche": 1}
+  },
+  "captions": {
+    "micro_story_chance": 0.40,
+    "micro_story_lines": [4, 6],
+    "polarizing_chance": 0.20,
+    "hook_under_chars": 110,
+    "read_caption_cue": true,
+    "first_comment_styles": [
+      "Binary debate",
+      "Rate 1-10",
+      "Fill-in-blank",
+      "Tag-a-friend",
+      "Confession"
+    ]
+  },
+  "gemini": {
+    "text_models": ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash"],
+    "creative_temperature": 0.9,
+    "creative_top_p": 0.95,
+    "critic_temperature": 0.3,
+    "critic_top_p": 0.9,
+    "strict_json_schema": true,
+    "max_retries_per_model": 2,
+    "fallback_models": ["gemini-1.5-flash", "gemini-2.5-flash-lite"],
+    "token_telemetry": true
+  },
+  "bgm_pools": {
+    "dark": ["dark_1.mp3", "dark_2.mp3", "dark_3.mp3", "dark_4.mp3", "dark_5.mp3"],
+    "motivation": ["motivation_1.mp3", "motivation_2.mp3", "motivation_3.mp3", "motivation_4.mp3", "motivation_5.mp3"],
+    "sad": ["sad_1.mp3", "sad_2.mp3", "sad_3.mp3", "sad_4.mp3", "sad_5.mp3"],
+    "peace": ["peace_1.mp3", "peace_2.mp3", "peace_3.mp3", "peace_4.mp3", "peace_5.mp3"],
+    "heartbreak": ["heartbreak_1.mp3", "heartbreak_2.mp3", "heartbreak_3.mp3", "heartbreak_4.mp3", "heartbreak_5.mp3"]
+  },
+  "safety": {
+    "self_harm_keywords": ["suicide", "kill myself", "end my life", "self harm", "cutting", "overdose", "want to die"],
+    "block_on_match": true
+  },
+  "series": {
+    "enabled": true,
+    "tags": ["SILENT RULE", "UNLEARNED LESSON", "MINDSET SHIFT", "DARK TRUTH"],
+    "counter_format": "{tag} {num:02d}/{total:02d}",
+    "monthly_reset": true
+  },
+  "output": {
+    "archive_top_performing": true,
+    "archive_threshold_viral_score": 5000,
+    "ffprobe_validation": true,
+    "min_duration": 4.0,
+    "required_resolution": [1080, 1920],
+    "require_audio_stream": true
+  }
+}
