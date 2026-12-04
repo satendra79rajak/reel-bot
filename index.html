@@ -572,6 +572,7 @@
     }
 
     .sheet-scroll {
+      position: relative;
       max-height: 62vh;
       overflow-y: auto;
       -webkit-overflow-scrolling: touch;
@@ -1916,7 +1917,8 @@
         if (prev && prev.classList.contains("date-group-row")) {
           targetEl = prev;
         }
-        scroller.scrollTop = Math.max(0, targetEl.offsetTop - headerH);
+        const delta = targetEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top - headerH;
+        scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
       }
 
       function updateDateTriggerUI() {
