@@ -184,14 +184,14 @@
     ]
   },
   "gemini": {
-    "text_models": ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-4-neon", "gemini-2.5-flash"],
+    "text_models": ["gemini-3-flash-preview", "gemini-2.5-flash", "gemini-4-hydrogen"],
     "creative_temperature": 0.9,
     "creative_top_p": 0.95,
     "critic_temperature": 0.3,
     "critic_top_p": 0.9,
     "strict_json_schema": true,
     "max_retries_per_model": 2,
-    "fallback_models": ["gemini-3.8-flash", "gemini-4-hydrogen"],
+    "fallback_models": ["gemini-3-flash-preview"],
     "token_telemetry": true
   },
   "bgm_pools": {
