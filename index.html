@@ -1210,7 +1210,7 @@
 
     <!-- Format & Mood KPI Strip -->
     <section class="format-kpi" aria-label="Format & Mood Breakdown">
-      <div class="format-kpi-card active" data-format="standard">Standard <span class="kpi-value" id="kpiStandard">0</span></div>
+      <div class="format-kpi-card" data-format="standard">Standard <span class="kpi-value" id="kpiStandard">0</span></div>
       <div class="format-kpi-card" data-format="split">Split <span class="kpi-value" id="kpiSplit">0</span></div>
       <div class="format-kpi-card" data-format="list3">List3 <span class="kpi-value" id="kpiList3">0</span></div>
       <div class="format-kpi-card" data-format="carousel5">Carousel <span class="kpi-value" id="kpiCarousel">0</span></div>
@@ -1241,7 +1241,7 @@
       <!-- Format Comparison Strip -->
       <div class="format-comparison" aria-label="Format Comparison">
         <div class="format-row">
-          <span class="format-pill active" data-format="standard">Standard</span>
+          <span class="format-pill" data-format="standard">Standard</span>
           <span class="format-desc">2-line quotes, 6-11s duration</span>
         </div>
         <div class="format-row">
@@ -1628,7 +1628,7 @@
           const card = document.querySelector(`.format-kpi-card[data-format="${fmt}"]`);
           if (card) {
             card.querySelector(".kpi-value").textContent = count;
-            card.classList.toggle("active", state.filterFormat ? fmt === state.filterFormat : fmt === "standard");
+            card.classList.toggle("active", state.filterFormat === fmt);
           }
         });
       }
@@ -1833,9 +1833,6 @@
         countEl.textContent = `Showing ${filteredReels.length} reel${filteredReels.length === 1 ? "" : "s"} (${state.windowKey})`;
 
         if (filteredReels.length === 0) {
-          updateFormatKPIs(filteredReels);
-          updateMoodKPIs(filteredReels);
-          renderHeatmap(filteredReels);
           body.innerHTML = `
             <div class="empty-state">
               <h3>No reels found</h3>
@@ -1850,17 +1847,13 @@
               state.filterEnd = "";
               state.filterFormat = "";
               state.needsScrollToPosted = true;
+              document.querySelectorAll(".format-pill").forEach((b) => b.classList.remove("active"));
               updateDateTriggerUI();
               renderAll();
             });
           }
           return;
         }
-
-        // Format grouping for strip
-        updateFormatKPIs(filteredReels);
-        updateMoodKPIs(filteredReels);
-        renderHeatmap(filteredReels);
 
         // Default 'latest' sort: Excel-style date-wise grouped rows
         if (state.sortBy === "latest") {
@@ -1963,8 +1956,12 @@
             insAlert.classList.remove("show");
           }
         }
-        const filtered = getFilteredReels();
-        renderKPIs(filtered);
+        const dateFiltered = getDateFilteredReels();
+        renderKPIs(dateFiltered);
+        updateFormatKPIs(dateFiltered);
+        updateMoodKPIs(dateFiltered);
+        renderHeatmap(dateFiltered);
+        const filtered = getFilteredReels(dateFiltered);
         renderTable(filtered);
         updateDateTriggerUI();
       }
@@ -2337,12 +2334,13 @@
           loadAnalyticsData(true);
         });
 
-        // Format pill & KPI card clicks (toggle format filter)
+        // Format pill & KPI card clicks (toggle table format filter; summary & counts stay combined)
         function toggleFormatFilter(format) {
           haptic("select");
           state.filterFormat = (state.filterFormat === format) ? "" : format;
+          state.needsScrollToPosted = !state.filterFormat;
           document.querySelectorAll(".format-pill").forEach((b) => {
-            b.classList.toggle("active", state.filterFormat ? b.dataset.format === state.filterFormat : b.dataset.format === "standard");
+            b.classList.toggle("active", state.filterFormat === b.dataset.format);
           });
           renderAll();
         }
@@ -2403,14 +2401,11 @@
       // ================================================================
       // Filters & Sorting Logic
       // ================================================================
-      function getFilteredReels() {
+      function getDateFilteredReels() {
         const all = (state.data && Array.isArray(state.data.reels)) ? state.data.reels : [];
-        let list = all.filter((r) => {
+        return all.filter((r) => {
           const day = (r.day || "").slice(0, 10);
           if (!day || day < MIN_DATE) return false;
-          if (state.filterFormat && (r.reel_format || "standard") !== state.filterFormat) {
-            return false;
-          }
           if (state.filterStart) {
             if (state.dateMode === "single" || !state.filterEnd) {
               if (day !== state.filterStart) return false;
@@ -2419,6 +2414,16 @@
               const e = state.filterStart <= state.filterEnd ? state.filterEnd : state.filterStart;
               if (day < s || day > e) return false;
             }
+          }
+          return true;
+        });
+      }
+
+      function getFilteredReels(dateReels) {
+        const base = dateReels || getDateFilteredReels();
+        let list = base.filter((r) => {
+          if (state.filterFormat && (r.reel_format || "standard") !== state.filterFormat) {
+            return false;
           }
           return true;
         });
