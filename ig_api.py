@@ -122,7 +122,7 @@ def ig_request(method, cfg, token, path, api_version=None, **kw):
         raise IgApiError(f"network error: {e}") from e
 
     # #90 read X-App-Usage / X-Business-Use-Case-Usage headers
-    _update_rate_state(r.headers)
+    _update_rate_state(r.headers, cfg)
 
     try:
         data = r.json()
@@ -135,7 +135,7 @@ def ig_request(method, cfg, token, path, api_version=None, **kw):
             code = err.get("code")
             subcode = err.get("error_subcode")
             msg = json.dumps(err)[:400]
-            logger.warning("IG API error %s on %s: %s", code, _safe_path(path), _redact_str(msg))
+            logger.warning("IG API error %s on %s: %s", code, _safe_path(path), _redact_str(msg, token))
             if code == 190:
                 raise TokenError(msg)
             if code in (10, 200) or _is_actionblock(err):
@@ -153,26 +153,52 @@ def _safe_path(path):
     return re.sub(r"access_token=[^&]+", "access_token=***", str(path))
 
 
-def _redact_str(s):
+def _redact_str(s, token=None):
     import re
 
-    return re.sub(r"access_token=[^&]+", "access_token=***", s)
+    out = re.sub(r"access_token=[^&]+", "access_token=***", str(s))
+    if token and len(token) > 6:
+        out = out.replace(token, _redact(token))
+    return out
 
 
-def _update_rate_state(headers):
-    usage = headers.get("X-App-Usage") or headers.get("x-app-usage")
+def _update_rate_state(headers, cfg=None):
+    usage = (
+        headers.get("X-App-Usage")
+        or headers.get("x-app-usage")
+        or headers.get("X-Business-Use-Case-Usage")
+        or headers.get("x-business-use-case-usage")
+    )
     pct = None
     if usage:
         try:
             if isinstance(usage, str):
                 usage = json.loads(usage)
-            call_count = usage.get("call_count", {})
-            pct = call_count.get("percentage")
+            if isinstance(usage, dict):
+                # X-App-Usage: {"call_count": 12, "total_cputime": 8, "total_time": 10}
+                if isinstance(usage.get("call_count"), (int, float)):
+                    pct = max(
+                        float(usage.get("call_count", 0)),
+                        float(usage.get("total_cputime", 0)),
+                        float(usage.get("total_time", 0)),
+                    )
+                elif isinstance(usage.get("call_count"), dict):
+                    pct = usage["call_count"].get("percentage")
+                else:
+                    # X-Business-Use-Case-Usage: {"<id>": [{"call_count": 12, ...}]}
+                    for v in usage.values():
+                        if isinstance(v, list) and v and isinstance(v[0], dict):
+                            pct = max(
+                                float(v[0].get("call_count", 0)),
+                                float(v[0].get("total_cputime", 0)),
+                                float(v[0].get("total_time", 0)),
+                            )
+                            break
         except Exception:
             pct = None
-    threshold = 75
+    threshold = int((cfg or {}).get("meta_rate_limit_pct", 75))
     if pct is not None:
-        _RATE_STATE["remaining"] = 100 - pct
+        _RATE_STATE["remaining"] = max(0, 100 - pct)
         _RATE_STATE["reset_at"] = time.time() + 3600
         if pct >= threshold:
             _RATE_STATE["throttled_until"] = time.time() + 1800
@@ -195,7 +221,7 @@ def _record_cb_failure(cfg):
         today = dt.datetime.now(dt.timezone.utc).date().isoformat()
         if _CB["alert_day"] != today:
             _CB["alert_day"] = today
-            from main_mod import notify  # imported lazily to avoid cycles
+            from telegram_bot import notify  # imported lazily to avoid cycles
 
             notify(
                 cfg,
@@ -218,7 +244,8 @@ def cb_reset():
 def build_media_payload(row, cfg):
     """Build the /media creation JSON with explicit thumb_offset, share_to_feed,
     audio_name, and optional location_id (#26, #27, #28, #29)."""
-    caption = (row["caption"] or "")[:2200]
+    row = dict(row)
+    caption = (row.get("caption") or "")[:2200]
     payload = {
         "media_type": "REELS",
         "video_url": row["video_url"],
@@ -228,7 +255,7 @@ def build_media_payload(row, cfg):
         # #26 thumbnail at 2.5s (past the black fade-in region) — or cover_url
         "thumb_offset": 2500,
         # #28 branded audio metadata
-        "audio_name": f'{cfg.get("brand_handle", "@lensbysatendra")} - {row.get("mood", "mindset")}',
+        "audio_name": f'{cfg.get("brand_handle", "@lensbysatendra")} - {row.get("mood") or "mindset"}',
     }
     # #29 optional location tagging for regional Explore discovery
     loc = (cfg.get("location_id") or row.get("location_id") or "").strip()
@@ -395,7 +422,7 @@ def fetch_media_metrics(cfg, token, media_id):
         except TokenError:
             raise
         except Exception as e:
-            logger.warning("insights secondary fail %s: %s", media_id, _redact_str(str(e)[:220]))
+            logger.warning("insights secondary fail %s: %s", media_id, _redact_str(str(e)[:220], token))
             if not _is_permission_error(e):
                 for s_metric in ("reach", "saved", "shares"):
                     try:
@@ -409,6 +436,22 @@ def fetch_media_metrics(cfg, token, media_id):
                         raise
                     except Exception:
                         pass
+
+        # #71 optional Reels avg watch time (ms)
+        try:
+            ins_wt = ig_request(
+                "GET", cfg, token, f"{media_id}/insights",
+                params={"metric": "ig_reels_avg_watch_time"},
+            )
+            for item in ins_wt.get("data", []):
+                val = _extract_insight_val(item)
+                if val is not None:
+                    out["avg_watch_time_ms"] = val
+                    break
+        except TokenError:
+            raise
+        except Exception:
+            pass
 
     if out["views"] is None and views_err:
         out["insights_error"] = views_err

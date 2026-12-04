@@ -80,6 +80,9 @@ ENV_MAP = {
     "TELEGRAM_LOOP_PAGINATION": "telegram_loop_pagination",
     # #50 multi-account support
     "PROFILE_DIR": "profile_dir",
+    # #29 optional geo location ID & #100 Telegram channel mirror
+    "LOCATION_ID": "location_id",
+    "TELEGRAM_CHANNEL_ID": "telegram_channel_id",
     "REELBOT_LOG_LEVEL": "reelbot_log_level",
 }
 
@@ -148,6 +151,16 @@ def load_config():
     )  # #90
     cfg["discord_webhook_url"] = cfg.get("discord_webhook_url", "")
     cfg["profile_dir"] = cfg.get("profile_dir", "state")  # #50
+    cfg["location_id"] = cfg.get("location_id", "")  # #29
+    cfg["telegram_channel_id"] = cfg.get("telegram_channel_id", "")  # #100
+
+    if cfg.get("reelbot_log_level"):
+        import logging
+        lvl = getattr(logging, str(cfg["reelbot_log_level"]).upper(), None)
+        if isinstance(lvl, int):
+            logger.setLevel(lvl)
+            for h in logger.handlers:
+                h.setLevel(lvl)
 
     slots = cfg.get("slots") or DEFAULT_SLOTS
     if isinstance(slots, str):

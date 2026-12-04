@@ -24,14 +24,25 @@ import tempfile
 import hashlib
 import re
 import math
+import shutil
 from functools import lru_cache
 from pathlib import Path
 
 import imageio_ffmpeg
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+def _res_path(rel):
+    if not rel:
+        return rel
+    if os.path.exists(rel):
+        return rel
+    cand = os.path.join(BASE_DIR, rel)
+    return cand if os.path.exists(cand) else rel
+
 # Load brand config
-with open("brand_config.json", "r", encoding="utf-8") as f:
+with open(_res_path("brand_config.json"), "r", encoding="utf-8") as f:
     BRAND = json.load(f)
 
 W, H = BRAND["canvas"]["width"], BRAND["canvas"]["height"]
@@ -48,12 +59,19 @@ GREY = tuple(BRAND["colors"]["grey"])
 PEACH = tuple(BRAND["colors"]["peach"])
 DARK_TAG_BG = tuple(BRAND["colors"]["dark_tag_bg"])
 
-FONT_BOLD = BRAND["fonts"]["bold"]
-FONT_MED = BRAND["fonts"]["medium"]
-FONT_REG = BRAND["fonts"]["regular"]
+def _pick_font(primary, *fallbacks):
+    for p in (primary, *fallbacks):
+        rp = _res_path(p)
+        if rp and os.path.exists(rp):
+            return rp
+    return _res_path(primary)
 
-EMOJI_CANDIDATES = BRAND["fonts"]["emoji_candidates"]
-EMOJI_FONT_PATH = next((p for p in EMOJI_CANDIDATES if os.path.exists(p)), "")
+FONT_REG = _pick_font(BRAND["fonts"]["regular"], BRAND["fonts"]["medium"])
+FONT_MED = _pick_font(BRAND["fonts"]["medium"], BRAND["fonts"]["regular"])
+FONT_BOLD = _pick_font(BRAND["fonts"]["bold"], BRAND["fonts"]["medium"], BRAND["fonts"]["regular"])
+
+EMOJI_CANDIDATES = [_res_path(p) for p in BRAND["fonts"]["emoji_candidates"]]
+EMOJI_FONT_PATH = next((p for p in EMOJI_CANDIDATES if p and os.path.exists(p)), "")
 
 MOOD_PALETTES = BRAND["colors"]["mood_palettes"]
 RENDER_CFG = BRAND["render"]
@@ -71,6 +89,45 @@ HOOKS_CFG = BRAND["hooks"]
 FFMPEG_PATH = imageio_ffmpeg.get_ffmpeg_exe()
 
 _client = None
+_discovered_models = None
+
+
+def get_text_models(client=None):
+    """Return configured text models plus live generateContent models as fallback."""
+    global _discovered_models
+    configured = list(GEMINI_CFG.get("text_models") or [])
+    for m in GEMINI_CFG.get("fallback_models") or []:
+        if m not in configured:
+            configured.append(m)
+    if _discovered_models is None and client is not None:
+        found = []
+        try:
+            for m in client.models.list():
+                name = getattr(m, "name", "") or ""
+                if name.startswith("models/"):
+                    name = name[len("models/"):]
+                actions = getattr(m, "supported_actions", None) or getattr(m, "supported_generation_methods", None) or []
+                if actions and "generateContent" not in actions:
+                    continue
+                low = name.lower()
+                if "gemini" not in low:
+                    continue
+                if any(bad in low for bad in ("embedding", "tts", "image", "imagen", "veo", "live", "audio", "robotics", "computer-use")):
+                    continue
+                found.append(name)
+        except Exception:
+            found = []
+        # Prefer hydrogen / flash / neon models first
+        found.sort(key=lambda s: (
+            0 if "hydrogen" in s.lower() else (1 if "flash" in s.lower() else (2 if "neon" in s.lower() else 3)),
+            s,
+        ))
+        _discovered_models = found
+    merged = list(configured)
+    for m in (_discovered_models or []):
+        if m not in merged:
+            merged.append(m)
+    return merged
 
 
 # =====================================================================
@@ -78,7 +135,15 @@ _client = None
 # =====================================================================
 @lru_cache(maxsize=64)
 def font_cached(path, size):
-    return ImageFont.truetype(path, size)
+    try:
+        return ImageFont.truetype(_res_path(path), size)
+    except Exception:
+        for fb in (FONT_MED, FONT_REG):
+            try:
+                return ImageFont.truetype(fb, size)
+            except Exception:
+                pass
+        return ImageFont.load_default()
 
 
 @lru_cache(maxsize=64)
@@ -198,6 +263,7 @@ def get_beat_drop_offset(bgm_path):
 
 def bgm_meta_has():
     """Write bgm_meta.json from existing pool (#127)."""
+    meta_path = AUDIO_CFG.get("bgm_meta_file", "bgm/bgm_meta.json")
     meta = load_bgm_meta()
     all_mp3 = []
     if os.path.isdir("bgm"):
@@ -218,28 +284,9 @@ def bgm_meta_has():
             new_meta[fname] = {"beat_drop_ms": drop_ms}
         # Merge with existing
         meta.update(new_meta)
+        os.makedirs(os.path.dirname(meta_path) or ".", exist_ok=True)
         with open(meta_path, "w", encoding="utf-8") as f:
             json.dump(meta, f, indent=2, ensure_ascii=False)
-
-
-# =====================================================================
-# BGM Meta (beat-drop timestamps #12)
-# =====================================================================
-def load_bgm_meta():
-    meta_path = AUDIO_CFG.get("bgm_meta_file", "bgm/bgm_meta.json")
-    if os.path.exists(meta_path):
-        try:
-            with open(meta_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return {}
-
-
-def get_beat_drop_offset(bgm_path):
-    meta = load_bgm_meta()
-    fname = os.path.basename(bgm_path)
-    return meta.get(fname, {}).get("beat_drop_ms", 2000)
 
 
 # =====================================================================
@@ -308,15 +355,31 @@ def run_critic_pass(quotes):
         prompt = CRITIC_PROMPT + "\n\nCandidates:\n" + "\n".join(
             f"{i}. \"{q['line1']}\" / \"{q['line2']}\"" for i, q in enumerate(quotes)
         )
-        resp = client.models.generate_content(
-            model=GEMINI_CFG["text_models"][0],
-            contents=prompt,
-            config={"temperature": GEMINI_CFG["critic_temperature"],
-                    "top_p": GEMINI_CFG["critic_top_p"],
-                    "response_mime_type": "application/json"},
-        )
+        resp = None
+        for model in get_text_models(client):
+            try:
+                resp = client.models.generate_content(
+                    model=model,
+                    contents=prompt,
+                    config={"temperature": GEMINI_CFG["critic_temperature"],
+                            "top_p": GEMINI_CFG["critic_top_p"],
+                            "response_mime_type": "application/json"},
+                )
+                if resp and getattr(resp, "text", None):
+                    break
+            except Exception:
+                continue
+        if not resp or not getattr(resp, "text", None):
+            return quotes[:12]
         scores = json.loads(resp.text)
-        scored = [(q, s["total"]) for q, s in zip(quotes, scores)]
+        score_map = {}
+        if isinstance(scores, list):
+            for pos, s in enumerate(scores):
+                if isinstance(s, dict):
+                    idx = s.get("index", pos)
+                    if isinstance(idx, int) and 0 <= idx < len(quotes):
+                        score_map[idx] = s.get("total", 0)
+        scored = [(q, score_map.get(i, 0)) for i, q in enumerate(quotes)]
         scored.sort(key=lambda x: x[1], reverse=True)
         return [q for q, _ in scored[:12]]
     except Exception:
@@ -379,7 +442,7 @@ def get_12_quotes(topic, avoid=None, winner_hooks=None, occasion=None):
         )
 
     # Pick archetypes for this batch (#117)
-    archetypes = HOOKS_CFG["archetypes"]
+    archetypes = list(HOOKS_CFG["archetypes"])
     random.shuffle(archetypes)
     batch_archetypes = archetypes[:4]  # 3 each for 12 quotes
 
@@ -415,9 +478,10 @@ Constraints:
 Output ONLY valid JSON array. No markdown, no explanations.
 """
     client = get_client()
+    models = get_text_models(client)
     collected = []
     for attempt in range(3):
-        for model in GEMINI_CFG["text_models"]:
+        for model in models:
             try:
                 print(f"  Generating quotes with {model} (attempt {attempt+1})...")
                 resp = client.models.generate_content(
@@ -462,7 +526,7 @@ Output strict JSON with: line1, line2, caption, first_comment, reel_format, tag_
 Roman script only. Total words 10-18.
 """
     client = get_client()
-    for model in GEMINI_CFG["text_models"]:
+    for model in get_text_models(client):
         try:
             resp = client.models.generate_content(
                 model=model,
@@ -486,13 +550,13 @@ Roman script only. Total words 10-18.
 # Text Layout & Drawing (word-wrap #34, font-weight contrast #59, 4:5 safe #129)
 # =====================================================================
 def split_emoji(line):
-    line = (line or "").replace("️", "").strip()
+    line = (line or "").replace("\ufe0f", "").strip()
     emoji = ""
     if line and ord(line[0]) >= 0x2600:
         emoji = line[0]
         line = line[1:].strip()
-    # Keep only BMP for body; emojis handled separately
-    body = "".join(c for c in line if ord(c) < 0x10000 or c in "❤️🔥💯🚀🎯💡🌙☀️")
+    # Keep BMP printable text for body; non-BMP emojis handled separately so Poppins doesn't draw tofu boxes
+    body = "".join(c for c in line if ord(c) < 0x10000 and ord(c) not in (0x2764, 0x2600))
     return emoji, body.strip()
 
 
@@ -509,28 +573,26 @@ def emoji_width(emoji, size):
     return bm.width if bm else 0
 
 
-def line_width(emoji, body, size):
-    w = font_cached(FONT_BOLD, size).getlength(body)
+def line_width(emoji, body, size, font_path=FONT_BOLD):
+    w = font_cached(font_path, size).getlength(body)
     ew = emoji_width(emoji, size)
     if ew:
-        w += ew + 18
+        w += ew + max(12, int(size * 0.22))
     return w
 
 
-def wrap_line(emoji, body, size, max_w):
+def wrap_line(emoji, body, size, max_w, font_path=FONT_BOLD):
     """Word-wrap to max 2 lines (#34). Returns list of (emoji, body) lines."""
     words = body.split()
     if not words:
         return [(emoji, "")]
     lines = []
     cur = []
-    cur_w = 0
     for w in words:
         test = " ".join(cur + [w])
-        test_w = line_width(emoji if not lines else "", test, size)
+        test_w = line_width(emoji if not lines else "", test, size, font_path=font_path)
         if test_w <= max_w or not cur:
             cur.append(w)
-            cur_w = test_w
         else:
             lines.append((emoji if not lines else "", " ".join(cur)))
             emoji = ""
@@ -540,26 +602,37 @@ def wrap_line(emoji, body, size, max_w):
     return lines[:2]
 
 
-def draw_quote_line(img, draw, x, baseline, emoji, body, size, highlight, palette):
+def draw_quote_line(img, draw, x, baseline, emoji, body, size, highlight, palette, ss=1):
     """Draw line with font-weight: line1=Medium, line2=Bold (#59)."""
     font_path = FONT_MED if not highlight else FONT_BOLD
-    bold = font_cached(font_path, size)
-    pad_x, pad_y = RENDER_CFG["pill_padding"]
+    font_obj = font_cached(font_path, size)
+    pad_x, pad_y = [v * ss for v in RENDER_CFG["pill_padding"]]
+    emoji_gap = max(12, int(size * 0.22))
 
     if highlight:
-        text_w = line_width(emoji, body, size)
+        text_w = line_width(emoji, body, size, font_path=font_path)
         # Drop shadow behind highlight (#58)
         if RENDER_CFG["drop_shadow"]["enabled"]:
-            shadow = Image.new("RGBA", (int(text_w) + pad_x * 2 + 8, int(size * 1.2) + 8), (0, 0, 0, 0))
+            bw = max(1, int(text_w + pad_x * 2))
+            bh = max(1, int(size * 1.15))
+            blur_r = RENDER_CFG["drop_shadow"].get("blur", 0) * ss
+            margin = max(8, int(blur_r * 2 + 8))
+            shadow = Image.new("RGBA", (bw + margin * 2, bh + margin * 2), (0, 0, 0, 0))
             sd = ImageDraw.Draw(shadow)
-            sd.rectangle([4, 4, text_w + pad_x * 2 + 4, size * 1.2 + 4],
-                         fill=(0, 0, 0, int(255 * RENDER_CFG["drop_shadow"]["opacity"])))
-            img.paste(shadow, (int(x - pad_x - 4), int(baseline - size * 0.82) - 4), shadow)
+            sd.rounded_rectangle(
+                [margin, margin, margin + bw, margin + bh],
+                radius=RENDER_CFG["pill_corner_radius"] * ss,
+                fill=(0, 0, 0, int(255 * RENDER_CFG["drop_shadow"]["opacity"])),
+            )
+            if blur_r > 0:
+                shadow = shadow.filter(ImageFilter.GaussianBlur(blur_r))
+            ox, oy = RENDER_CFG["drop_shadow"].get("offset", [2, 2])
+            img.paste(shadow, (int(x - pad_x - margin + ox * ss), int(baseline - size * 0.82 - margin + oy * ss)), shadow)
         # Highlight pill
         draw.rounded_rectangle(
             [x - pad_x, baseline - int(size * 0.82),
              x + text_w + pad_x, baseline + int(size * 0.30)],
-            radius=RENDER_CFG["pill_corner_radius"],
+            radius=RENDER_CFG["pill_corner_radius"] * ss,
             fill=tuple(palette["accent"]),
         )
 
@@ -570,7 +643,7 @@ def draw_quote_line(img, draw, x, baseline, emoji, body, size, highlight, palett
         if ef:
             try:
                 draw.text((cx, baseline), emoji, font=ef, embedded_color=True, anchor="ls")
-                cx += ef.getlength(emoji) + 18
+                cx += ef.getlength(emoji) + emoji_gap
                 drawn = True
             except Exception:
                 pass
@@ -578,117 +651,144 @@ def draw_quote_line(img, draw, x, baseline, emoji, body, size, highlight, palett
             bm = emoji_bitmap_cached(emoji, size)
             if bm:
                 img.paste(bm, (int(cx), int(baseline - bm.height * 0.88)), bm)
-                cx += bm.width + 18
-    draw.text((cx, baseline), body, font=bold, fill=WHITE, anchor="ls")
+                cx += bm.width + emoji_gap
+    stroke_w = ss if (highlight and FONT_BOLD == FONT_MED) else 0
+    draw.text((cx, baseline), body, font=font_obj, fill=WHITE, anchor="ls", stroke_width=stroke_w)
 
 
-def _draw_base_chrome(draw, tag_text, palette):
+def _draw_base_chrome(draw, tag_text, palette, ss=1):
     """Header, tag badge, footer — all inside 4:5 safe zone y=400..1480 (#129)."""
-    top = 480  # header y (was 690; moved up)
+    top = 480 * ss  # header y (was 690; moved up)
+    ml = MARGIN_LEFT * ss
     # Red accent bar
-    draw.rectangle([MARGIN_LEFT, top, MARGIN_LEFT + 7, top + 60], fill=tuple(palette["accent"]))
+    draw.rectangle([ml, top, ml + 7 * ss, top + 60 * ss], fill=tuple(palette["accent"]))
     # Brand handle
     draw.text(
-        (MARGIN_LEFT + 26, top + 30),
+        (ml + 26 * ss, top + 30 * ss),
         BRAND["brand_handle"],
-        font=font_cached(FONT_REG, 34),
+        font=font_cached(FONT_REG, 34 * ss),
         fill=WHITE,
         anchor="lm",
     )
     # Tag badge
     tag = (tag_text or "Deep line").strip()
-    tag_font = font_cached(FONT_MED, 28)
+    tag_font = font_cached(FONT_MED, 28 * ss)
     tw = tag_font.getlength(tag)
-    ty = top + 104
+    ty = top + 104 * ss
     draw.rounded_rectangle(
-        [MARGIN_LEFT + 20, ty - 24, MARGIN_LEFT + 20 + tw + 28, ty + 24],
-        radius=10, fill=DARK_TAG_BG, outline=tuple(palette["accent"]), width=2,
+        [ml + 20 * ss, ty - 24 * ss, ml + 20 * ss + tw + 28 * ss, ty + 24 * ss],
+        radius=10 * ss, fill=DARK_TAG_BG, outline=tuple(palette["accent"]), width=max(1, 2 * ss),
     )
-    draw.text((MARGIN_LEFT + 34, ty), tag, font=tag_font, fill=PEACH, anchor="lm")
+    draw.text((ml + 34 * ss, ty), tag, font=tag_font, fill=PEACH, anchor="lm")
 
     # Footer (y=1480 max for 4:5 safe)
-    fy = 1480
-    small = font_cached(FONT_REG, 26)
-    draw.text((W // 2, fy), "Save & share this reminder .", font=small, fill=GREY, anchor="mm")
-    draw.text((W // 2, fy + 40), f"IG | {BRAND['brand_handle']} .", font=small, fill=GREY, anchor="mm")
+    fy = 1480 * ss
+    small = font_cached(FONT_REG, 26 * ss)
+    draw.text(((W * ss) // 2, fy), "Save & share this reminder .", font=small, fill=GREY, anchor="mm")
+    draw.text(((W * ss) // 2, fy + 40 * ss), f"IG | {BRAND['brand_handle']} .", font=small, fill=GREY, anchor="mm")
+
+
+@lru_cache(maxsize=16)
+def _bg_gradient_layer(iw, ih, color_tuple):
+    """Fast smooth radial gradient rendered at 1/8 scale and upscaled."""
+    sw, sh = max(1, iw // 8), max(1, ih // 8)
+    cx, cy = sw // 2, sh // 2
+    max_r = max(sw, sh)
+    grad = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+    gdraw = ImageDraw.Draw(grad)
+    for r in range(max_r, 0, -4):
+        alpha = int(255 * (1 - r / max_r) * 0.45)
+        if alpha > 0:
+            gdraw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(*color_tuple, alpha))
+    return grad.resize((iw, ih), Image.BILINEAR)
 
 
 def _draw_dynamic_bg(img, palette, frame_idx, total_frames):
     """Subtle animated dark gradient + vignette — replaces static black (#1, #2, #58)."""
-    draw = ImageDraw.Draw(img)
-    # Radial gradient
-    cx, cy = W // 2, H // 2
-    for r in range(max(W, H), 0, -8):
-        alpha = int(255 * (1 - r / max(W, H)) * 0.6)
-        if alpha <= 0:
-            continue
-        color = palette["gradient_start"]
-        draw.ellipse([cx - r, cy - r, cx + r, cy + r],
-                     fill=(*color, alpha))
+    iw, ih = img.size
+    ss = max(1, iw // W)
+    color = tuple(palette["gradient_start"])
+
+    grad = _bg_gradient_layer(iw, ih, color)
+    img = Image.alpha_composite(img.convert("RGBA"), grad)
+
     # Subtle drift per frame (#2 continuous motion)
-    drift_x = int(3 * math.sin(frame_idx * 0.1))
-    drift_y = int(2 * math.cos(frame_idx * 0.08))
-    # Vignette pulse
-    vig = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    vdraw = ImageDraw.Draw(vig)
-    for r in range(max(W, H), 0, -12):
-        a = int(60 * (1 - r / max(W, H)) * RENDER_CFG["vignette_strength"])
-        if a > 0:
-            vdraw.ellipse([cx - r + drift_x, cy - r + drift_y, cx + r + drift_x, cy + r + drift_y],
-                          fill=(0, 0, 0, a))
-    img = Image.alpha_composite(img.convert("RGBA"), vig).convert("RGB")
-    # Fine noise (#124 noise<=2)
+    if RENDER_CFG.get("vignette_enabled", True):
+        sw, sh = max(1, iw // 8), max(1, ih // 8)
+        cx, cy = sw // 2, sh // 2
+        max_r = max(sw, sh)
+        drift_x = int(max(1, ss) * math.sin(frame_idx * 0.1))
+        drift_y = int(max(1, ss) * math.cos(frame_idx * 0.08))
+        vig = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+        vdraw = ImageDraw.Draw(vig)
+        for r in range(max_r, 0, -4):
+            a = int(60 * (1 - r / max_r) * RENDER_CFG["vignette_strength"])
+            if a > 0:
+                vdraw.ellipse(
+                    [cx - r + drift_x, cy - r + drift_y, cx + r + drift_x, cy + r + drift_y],
+                    fill=(0, 0, 0, a),
+                )
+        img = Image.alpha_composite(img, vig.resize((iw, ih), Image.BILINEAR))
+
+    img = img.convert("RGB")
+    # Fine noise (#124 noise<=2) matching actual canvas size
     if RENDER_CFG["noise_level"] > 0:
-        noise = Image.effect_noise((W, H), RENDER_CFG["noise_level"]).convert("L")
-        noise = noise.point(lambda x: x * 0.05)
-        img = Image.composite(img, Image.new("RGB", (W, H), BG_COLOR), noise)
+        noise = Image.effect_noise((iw, ih), RENDER_CFG["noise_level"]).convert("RGB")
+        img = Image.blend(img, noise, 0.025)
     return img
 
 
-def create_quote_image(line1, line2, output_path, tag_text, palette, show_line2=True, frame_idx=0, total_frames=1):
+def create_quote_image(line1, line2, output_path, tag_text="Deep line", palette=None, show_line2=True, frame_idx=0, total_frames=1):
     """Standard frame with dynamic BG, word-wrap, font-weight contrast."""
+    if palette is None:
+        palette = MOOD_PALETTES["dark"]
     # Supersample for crisp text (#125)
     ss = RENDER_CFG.get("supersample_factor", 2)
     ss_w, ss_h = W * ss, H * ss
     img = Image.new("RGB", (ss_w, ss_h), BG_COLOR)
-    draw = ImageDraw.Draw(img)
 
     # Dynamic animated background
     img = _draw_dynamic_bg(img, palette, frame_idx, total_frames)
     draw = ImageDraw.Draw(img)
 
-    _draw_base_chrome(draw, tag_text, palette)
+    _draw_base_chrome(draw, tag_text, palette, ss=ss)
 
     e1, b1 = split_emoji(line1)
     e2, b2 = split_emoji(line2)
 
     # Word-wrap + font size calc (min 46px #34)
-    size = 72
+    size = 72 * ss
     max_w = MAX_TEXT_W * ss
+    lines1 = wrap_line(e1, b1, size, max_w, font_path=FONT_MED)
+    lines2 = wrap_line(e2, b2, size, max_w, font_path=FONT_BOLD)
     while size > RENDER_CFG["min_font_size"] * ss:
-        lines1 = wrap_line(e1, b1, size, max_w)
-        lines2 = wrap_line(e2, b2, size, max_w)
+        lines1 = wrap_line(e1, b1, size, max_w, font_path=FONT_MED)
+        lines2 = wrap_line(e2, b2, size, max_w, font_path=FONT_BOLD)
         if len(lines1) <= 2 and len(lines2) <= 2:
-            break
-        size -= 2
+            # also ensure no single wrapped line exceeds max_w
+            too_wide = any(line_width(em, bd, size, FONT_MED) > max_w for em, bd in lines1) or \
+                       any(line_width(em, bd, size, FONT_BOLD) > max_w for em, bd in lines2)
+            if not too_wide:
+                break
+        size -= 2 * ss
 
     # Vertical centering in safe band (#54)
     line_h = size * 1.35
     total_h = (len(lines1) + (len(lines2) if show_line2 else 0)) * line_h
-    start_y = SAFE_TOP * ss + ((SAFE_BOTTOM - SAFE_TOP) * ss - total_h) // 2
+    start_y = SAFE_TOP * ss + ((SAFE_BOTTOM - SAFE_TOP) * ss - total_h) // 2 + int(size * 0.85)
 
     # Line 1 (Medium weight) — always visible
     y = start_y
     for emoji, body in lines1:
         draw_quote_line(img, draw, MARGIN_LEFT * ss, y, emoji, body, size,
-                        highlight=False, palette=palette)
+                        highlight=False, palette=palette, ss=ss)
         y += line_h
 
     # Line 2 (Bold weight, highlighted)
     if show_line2 and lines2:
         for emoji, body in lines2:
             draw_quote_line(img, draw, MARGIN_LEFT * ss + int(22 * ss), y, emoji, body, size,
-                            highlight=True, palette=palette)
+                            highlight=True, palette=palette, ss=ss)
             y += line_h
 
     # Tension cue progress bar (#55)
@@ -705,15 +805,16 @@ def create_quote_image(line1, line2, output_path, tag_text, palette, show_line2=
     return True
 
 
-def create_split_slide_image(part_label, text_line, output_path, tag_text, palette, highlight=False):
+def create_split_slide_image(part_label, text_line, output_path, tag_text="Deep line", palette=None, highlight=False):
+    if palette is None:
+        palette = MOOD_PALETTES["dark"]
     ss = RENDER_CFG.get("supersample_factor", 2)
     ss_w, ss_h = W * ss, H * ss
     img = Image.new("RGB", (ss_w, ss_h), BG_COLOR)
-    draw = ImageDraw.Draw(img)
 
     img = _draw_dynamic_bg(img, palette, 0, 1)
     draw = ImageDraw.Draw(img)
-    _draw_base_chrome(draw, tag_text, palette)
+    _draw_base_chrome(draw, tag_text, palette, ss=ss)
 
     # Part label
     label_color = tuple(palette["accent"]) if highlight else PEACH
@@ -726,13 +827,19 @@ def create_split_slide_image(part_label, text_line, output_path, tag_text, palet
     )
 
     e, b = split_emoji(text_line)
+    fp = FONT_BOLD if highlight else FONT_MED
     size = int(70 * ss)
     max_w = MAX_TEXT_W * ss
-    lines = wrap_line(e, b, size, max_w)
+    lines = wrap_line(e, b, size, max_w, font_path=fp)
+    while size > RENDER_CFG["min_font_size"] * ss:
+        lines = wrap_line(e, b, size, max_w, font_path=fp)
+        if len(lines) <= 2 and not any(line_width(em, bd, size, fp) > max_w for em, bd in lines):
+            break
+        size -= 2 * ss
     y = int(1030 * ss)
     for emoji, body in lines:
         draw_quote_line(img, draw, MARGIN_LEFT * ss + (int(22 * ss) if highlight else 0), y,
-                        emoji, body, size, highlight=highlight, palette=palette)
+                        emoji, body, size, highlight=highlight, palette=palette, ss=ss)
         y += size * 1.35
 
     img = img.resize((W, H), Image.LANCZOS)
@@ -760,14 +867,19 @@ def _build_filter_single(buildup_path, full_path, dur, bgm_path, beat_ms):
                  f"({RENDER_CFG['zoom_start_scale']}-{RENDER_CFG['zoom_end_scale']})*on/{RENDER_CFG['zoom_hook_frames']},"
                  f"{RENDER_CFG['zoom_end_scale']})")
 
+    t0 = min(beat_ms / 1000.0, max(1.0, dur - 2.0))
+    t1 = max(dur - t0, 2.0)
+    fade_out = AUDIO_CFG["fade_out_duration"]
+    fade_out_st = max(0.1, dur - fade_out)
+
     # No fade-in (#39), continuous zoompan for full duration
     vf = (
         f"[0:v]scale={W}:{H}:flags=lanczos,"
         f"zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS},"
-        f"trim=duration={beat_ms/1000:.3f},setpts=PTS-STARTPTS[v0];"
+        f"trim=duration={t0:.3f},setpts=PTS-STARTPTS[v0];"
         f"[1:v]scale={W}:{H}:flags=lanczos,"
         f"zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS},"
-        f"trim=duration={max(dur - beat_ms/1000, 2):.3f},setpts=PTS-STARTPTS[v1];"
+        f"trim=duration={t1:.3f},setpts=PTS-STARTPTS[v1];"
         f"[v0][v1]concat=n=2:v=1:a=0,"
         f"vignette=angle='PI/5+0.08*sin(2*PI*t/3)',"
         f"noise=alls={RENDER_CFG['noise_level']}:allf=t+u"
@@ -775,30 +887,35 @@ def _build_filter_single(buildup_path, full_path, dur, bgm_path, beat_ms):
     )
     # Audio: loudnorm + fade in/out + beat-drop volume boost
     af = (
-        f"[2:a]afade=t=in:st=0:d={AUDIO_CFG['fade_in_duration']},"
-        f"aloudnorm={AUDIO_CFG['loudnorm']},"
-        f"volume='if(lt(t,{beat_ms/1000}),0.82,1.05)':eval=frame,"
-        f"afade=t=out:st={dur - AUDIO_CFG['fade_out_duration']}:d={AUDIO_CFG['fade_out_duration']}[aout]"
+        f"[2:a]atrim=duration={dur:.2f},asetpts=PTS-STARTPTS,"
+        f"afade=t=in:st=0:d={AUDIO_CFG['fade_in_duration']},"
+        f"loudnorm={AUDIO_CFG['loudnorm']},aresample=44100,"
+        f"volume='if(lt(t,{t0:.3f}),0.82,1.05)':eval=frame,"
+        f"afade=t=out:st={fade_out_st:.2f}:d={fade_out}[aout]"
     )
     return vf, af
 
 
 def _build_filter_split(p1_path, p2_path, dur, bgm_path, beat_ms):
     """Split format: 2 slides with beat-drop at part transition."""
+    half = dur / 2.0
+    fade_out = AUDIO_CFG["fade_out_duration"]
+    fade_out_st = max(0.1, dur - fade_out)
     vf = (
         f"[0:v]scale={W}:{H}:flags=lanczos,"
-        f"zoompan=z='1.05':d=1:s={W}x{H}:fps={FPS},trim=duration={dur/2:.2f},setpts=PTS-STARTPTS[v0];"
+        f"zoompan=z='1.05':d=1:s={W}x{H}:fps={FPS},trim=duration={half:.2f},setpts=PTS-STARTPTS[v0];"
         f"[1:v]scale={W}:{H}:flags=lanczos,"
-        f"zoompan=z='1.05':d=1:s={W}x{H}:fps={FPS},trim=duration={dur/2:.2f},setpts=PTS-STARTPTS[v1];"
+        f"zoompan=z='1.05':d=1:s={W}x{H}:fps={FPS},trim=duration={half:.2f},setpts=PTS-STARTPTS[v1];"
         f"[v0][v1]concat=n=2:v=1:a=0,"
         f"vignette=angle='PI/5+0.08*sin(2*PI*t/3)',"
         f"noise=alls={RENDER_CFG['noise_level']}:allf=t+u[vout]"
     )
     af = (
-        f"[2:a]afade=t=in:st=0:d={AUDIO_CFG['fade_in_duration']},"
-        f"aloudnorm={AUDIO_CFG['loudnorm']},"
-        f"volume='if(lt(t,{dur/2}),0.84,1.05)':eval=frame,"
-        f"afade=t=out:st={dur - AUDIO_CFG['fade_out_duration']}:d={AUDIO_CFG['fade_out_duration']}[aout]"
+        f"[2:a]atrim=duration={dur:.2f},asetpts=PTS-STARTPTS,"
+        f"afade=t=in:st=0:d={AUDIO_CFG['fade_in_duration']},"
+        f"loudnorm={AUDIO_CFG['loudnorm']},aresample=44100,"
+        f"volume='if(lt(t,{half:.2f}),0.84,1.05)':eval=frame,"
+        f"afade=t=out:st={fade_out_st:.2f}:d={fade_out}[aout]"
     )
     return vf, af
 
@@ -812,24 +929,39 @@ def _run_ffmpeg(cmd):
 
 
 def _probe_duration(mp4_path):
-    """ffprobe validation (#49)."""
+    """ffprobe validation (#49) with ffmpeg fallback when ffprobe is absent."""
+    min_dur = OUTPUT_CFG.get("min_duration", 4.0)
+    req_audio = OUTPUT_CFG.get("require_audio_stream", True)
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffprobe_bin:
+        try:
+            r = subprocess.run([
+                ffprobe_bin, "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=width,height,duration", "-of", "json", mp4_path
+            ], capture_output=True, text=True, timeout=30)
+            data = json.loads(r.stdout)
+            stream = data.get("streams", [{}])[0]
+            w = int(stream.get("width", 0))
+            h = int(stream.get("height", 0))
+            d = float(stream.get("duration", 0))
+            r2 = subprocess.run([
+                ffprobe_bin, "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "stream=codec_name", "-of", "json", mp4_path
+            ], capture_output=True, text=True, timeout=30)
+            has_audio = len(json.loads(r2.stdout).get("streams", [])) > 0
+            return w == W and h == H and d >= min_dur and (has_audio or not req_audio)
+        except Exception:
+            return False
     try:
-        r = subprocess.run([
-            "ffprobe", "-v", "error", "-select_streams", "v:0",
-            "-show_entries", "stream=width,height,duration", "-of", "json", mp4_path
-        ], capture_output=True, text=True, timeout=30)
-        data = json.loads(r.stdout)
-        stream = data.get("streams", [{}])[0]
-        w = int(stream.get("width", 0))
-        h = int(stream.get("height", 0))
-        d = float(stream.get("duration", 0))
-        # Audio check
-        r2 = subprocess.run([
-            "ffprobe", "-v", "error", "-select_streams", "a:0",
-            "-show_entries", "stream=codec_name", "-of", "json", mp4_path
-        ], capture_output=True, text=True, timeout=30)
-        has_audio = len(json.loads(r2.stdout).get("streams", [])) > 0
-        return w == W and h == H and d >= OUTPUT_CFG.get("min_duration", 4.0) and has_audio
+        r = subprocess.run([FFMPEG_PATH, "-i", mp4_path], capture_output=True, text=True, timeout=30)
+        info = r.stderr or ""
+        m_dur = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", info)
+        d = (int(m_dur.group(1)) * 3600 + int(m_dur.group(2)) * 60 + float(m_dur.group(3))) if m_dur else 0.0
+        m_res = re.search(r"Video:.*?\b(\d{3,4})x(\d{3,4})\b", info)
+        w = int(m_res.group(1)) if m_res else 0
+        h = int(m_res.group(2)) if m_res else 0
+        has_audio = "Audio:" in info
+        return w == W and h == H and d >= min_dur and (has_audio or not req_audio)
     except Exception:
         return False
 
@@ -837,11 +969,13 @@ def _probe_duration(mp4_path):
 def make_reel_mp4(buildup_path, full_path, audio_path, output_mp4, dur, beat_ms=2000):
     """Standard beat-drop reel."""
     vf, af = _build_filter_single(buildup_path, full_path, dur, audio_path, beat_ms)
+    t0 = min(beat_ms / 1000.0, max(1.0, dur - 2.0))
+    t1 = max(dur - t0, 2.0)
     cmd = [
         FFMPEG_PATH, "-y",
-        "-loop", "1", "-t", f"{beat_ms/1000:.3f}", "-i", buildup_path,
-        "-loop", "1", "-t", f"{max(dur - beat_ms/1000, 2):.3f}", "-i", full_path,
-        "-i", audio_path,
+        "-framerate", str(FPS), "-loop", "1", "-t", f"{t0:.3f}", "-i", buildup_path,
+        "-framerate", str(FPS), "-loop", "1", "-t", f"{t1:.3f}", "-i", full_path,
+        "-stream_loop", "-1", "-i", audio_path,
         "-filter_complex", f"{vf};{af}",
         "-map", "[vout]", "-map", "[aout]",
         "-c:v", VIDEO_CFG["codec"], "-preset", VIDEO_CFG["preset"],
@@ -862,11 +996,12 @@ def make_reel_mp4(buildup_path, full_path, audio_path, output_mp4, dur, beat_ms=
 def make_split_reel_mp4(p1_path, p2_path, audio_path, output_mp4, dur, beat_ms=None):
     """2-slide split reel."""
     vf, af = _build_filter_split(p1_path, p2_path, dur, audio_path, beat_ms or 0)
+    half = dur / 2.0
     cmd = [
         FFMPEG_PATH, "-y",
-        "-loop", "1", "-t", f"{dur/2:.2f}", "-i", p1_path,
-        "-loop", "1", "-t", f"{dur/2:.2f}", "-i", p2_path,
-        "-i", audio_path,
+        "-framerate", str(FPS), "-loop", "1", "-t", f"{half:.2f}", "-i", p1_path,
+        "-framerate", str(FPS), "-loop", "1", "-t", f"{half:.2f}", "-i", p2_path,
+        "-stream_loop", "-1", "-i", audio_path,
         "-filter_complex", f"{vf};{af}",
         "-map", "[vout]", "-map", "[aout]",
         "-c:v", VIDEO_CFG["codec"], "-preset", VIDEO_CFG["preset"],
@@ -891,21 +1026,28 @@ def make_list3_reel_mp4(slide_paths, audio_path, output_mp4, dur):
     inputs = []
     filters = []
     for i, p in enumerate(slide_paths):
-        inputs.extend(["-loop", "1", "-t", f"{per_slide:.2f}", "-i", p])
+        inputs.extend(["-framerate", str(FPS), "-loop", "1", "-t", f"{per_slide:.2f}", "-i", p])
         filters.append(
             f"[{i}:v]scale={W}:{H}:flags=lanczos,"
             f"zoompan=z='1.03':d=1:s={W}x{H}:fps={FPS},"
             f"trim=duration={per_slide:.2f},setpts=PTS-STARTPTS[v{i}]"
         )
-    vf = ";".join(filters) + ";" + f"[{''.join(f'[v{i}]' for i in range(n))}]concat=n={n}:v=1:a=0,"
-    f"vignette=angle='PI/5+0.08*sin(2*PI*t/3)',noise=alls={RENDER_CFG['noise_level']}:allf=t+u[vout]"
+    concat_in = "".join(f"[v{i}]" for i in range(n))
+    vf = (
+        ";".join(filters)
+        + f";{concat_in}concat=n={n}:v=1:a=0,"
+        + f"vignette=angle='PI/5+0.08*sin(2*PI*t/3)',noise=alls={RENDER_CFG['noise_level']}:allf=t+u[vout]"
+    )
+    fade_out = AUDIO_CFG["fade_out_duration"]
+    fade_out_st = max(0.1, dur - fade_out)
     af = (
-        f"[{n}:a]afade=t=in:st=0:d={AUDIO_CFG['fade_in_duration']},"
-        f"aloudnorm={AUDIO_CFG['loudnorm']},"
-        f"afade=t=out:st={dur - AUDIO_CFG['fade_out_duration']}:d={AUDIO_CFG['fade_out_duration']}[aout]"
+        f"[{n}:a]atrim=duration={dur:.2f},asetpts=PTS-STARTPTS,"
+        f"afade=t=in:st=0:d={AUDIO_CFG['fade_in_duration']},"
+        f"loudnorm={AUDIO_CFG['loudnorm']},aresample=44100,"
+        f"afade=t=out:st={fade_out_st:.2f}:d={fade_out}[aout]"
     )
     cmd = [
-        FFMPEG_PATH, "-y", *inputs, "-i", audio_path,
+        FFMPEG_PATH, "-y", *inputs, "-stream_loop", "-1", "-i", audio_path,
         "-filter_complex", f"{vf};{af}",
         "-map", "[vout]", "-map", "[aout]",
         "-c:v", VIDEO_CFG["codec"], "-preset", VIDEO_CFG["preset"],
@@ -980,7 +1122,7 @@ def render_full_reel(line1, line2, output_mp4, topic="", mood=None, bgm_path=Non
         elif reel_format == "question":
             p = os.path.join(td, "q.png")
             # line1 = question, line2 = blank
-            create_quote_image(line1, "⬜ ⬜ ⬜ ⬜ ⬜", p, tag_text, palette, show_line2=True)
+            create_quote_image(line1, "[  _ _ _ _ _  ]", p, tag_text, palette, show_line2=True)
             dur = calc_duration(line1, line2, "question")
             ok = make_reel_mp4(p, p, audio, output_mp4, dur, beat_ms)
 
@@ -1023,11 +1165,12 @@ if __name__ == "__main__":
             raise SystemExit(1)
         quotes = get_12_quotes(topic)
 
-    batch = os.path.join("reels_queue", datetime.date.today().isoformat())
+    base_batch = os.path.join("reels_queue", datetime.date.today().isoformat())
+    batch = base_batch
     n = 1
     while os.path.exists(batch):
         n += 1
-        batch = f"{batch}_{n}"
+        batch = f"{base_batch}_{n}"
     os.makedirs(batch)
 
     done = []

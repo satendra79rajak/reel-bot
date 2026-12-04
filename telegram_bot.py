@@ -47,27 +47,28 @@ def _encrypt(cfg, plaintext_bytes):
 
 def _notify_telegram(cfg, text, chat_id=None, attach_btn=False):
     """Send a Telegram message. Falls back to Discord webhook on failure (#179)."""
-    tok = cfg.get("telegram_bot_token")
+    tok = (cfg.get("telegram_bot_token") or "").strip()
     chats = _admin_chats(cfg, chat_id)
     sent_any = False
-    for chat in chats:
-        payload = {"chat_id": chat, "text": text[:4000]}
-        mini_url = (cfg.get("mini_app_url") or "").strip()
-        if attach_btn and mini_url.startswith("https://"):
-            payload["reply_markup"] = {
-                "inline_keyboard": [[{"text": "📊 View Analytics", "web_app": {"url": mini_url}}]]
-            }
-        try:
-            r = requests.post(
-                f"https://api.telegram.org/bot{tok}/sendMessage",
-                json=payload, timeout=20,
-            )
-            if r.status_code < 400:
-                sent_any = True
-            else:
-                logger.warning("Telegram API error for %s: %s", chat, r.text[:200])
-        except Exception as e:
-            logger.warning("Telegram send error for %s: %s", chat, str(e)[:120])
+    if tok and chats:
+        for chat in chats:
+            payload = {"chat_id": chat, "text": text[:4000]}
+            mini_url = (cfg.get("mini_app_url") or "").strip()
+            if attach_btn and mini_url.startswith("https://"):
+                payload["reply_markup"] = {
+                    "inline_keyboard": [[{"text": "📊 View Analytics", "web_app": {"url": mini_url}}]]
+                }
+            try:
+                r = requests.post(
+                    f"https://api.telegram.org/bot{tok}/sendMessage",
+                    json=payload, timeout=20,
+                )
+                if r.status_code < 400:
+                    sent_any = True
+                else:
+                    logger.warning("Telegram API error for %s: %s", chat, r.text[:200])
+            except Exception as e:
+                logger.warning("Telegram send error for %s: %s", chat, str(e)[:120])
     if not sent_any and cfg.get("discord_webhook_url"):
         try:
             requests.post(cfg["discord_webhook_url"], json={"content": text[:1900]}, timeout=20)
@@ -124,9 +125,10 @@ def send_document(cfg, file_path, caption="", chat_id=None):
 def poll_telegram_commands(cfg, db, dry=False):
     """Poll Telegram commands with pagination until empty (#88 loop getUpdates).
 
-    Supports multiple authorized chats (#110) and audits every command (#180).
+    Supports multiple authorized chats (#110), inline menu callbacks (#105),
+    and audits every command (#180).
     """
-    tok = cfg.get("telegram_bot_token")
+    tok = (cfg.get("telegram_bot_token") or "").strip()
     if not tok or dry:
         return
 
@@ -138,34 +140,88 @@ def poll_telegram_commands(cfg, db, dry=False):
         pass
 
     chats = _admin_chats(cfg)
+    if not chats:
+        return
+    authorized = set(chats)
+
+    # Preserve backward compatibility with any per-chat offset keys
+    offset = int(_db.kv_get(db, "tg_update_offset", "0") or 0)
     for chat in chats:
-        offset = int(_db.kv_get(db, f"tg_update_offset_{chat}", "0"))
+        c_off = int(_db.kv_get(db, f"tg_update_offset_{chat}", "0") or 0)
+        if c_off > offset:
+            offset = c_off
+
+    loop_pages = cfg.get("telegram_loop_pagination", True)
+    max_uid = offset
+    for _ in range(20):
         try:
             r = requests.get(
                 f"https://api.telegram.org/bot{tok}/getUpdates",
-                params={"offset": offset + 1, "timeout": 2, "limit": 100},
+                params={"offset": max_uid + 1, "timeout": 2, "limit": 100},
                 timeout=15,
             )
             data = r.json()
         except Exception as e:
-            logger.warning("Telegram getUpdates skip for %s: %s", chat, str(e)[:100])
-            continue
+            logger.warning("Telegram getUpdates skip: %s", str(e)[:100])
+            break
         if not data.get("ok"):
-            continue
+            break
         results = data.get("result", [])
         if not results:
-            continue
-        max_uid = offset
+            break
         for upd in results:
             uid = upd.get("update_id", 0)
             if uid > max_uid:
                 max_uid = uid
-            msg = upd.get("message") or {}
-            if str(msg.get("chat", {}).get("id", "")) != chat:
+            cq = upd.get("callback_query")
+            if cq:
+                cq_chat = str((cq.get("message") or {}).get("chat", {}).get("id", ""))
+                if cq_chat in authorized:
+                    _handle_callback(cfg, db, cq, cq_chat, tz)
                 continue
-            _handle_command(cfg, db, msg, chat, tz)
-        if max_uid > offset:
-            _db.kv_set(db, f"tg_update_offset_{chat}", str(max_uid))
+            msg = upd.get("message") or {}
+            msg_chat = str(msg.get("chat", {}).get("id", ""))
+            if msg_chat not in authorized:
+                continue
+            _handle_command(cfg, db, msg, msg_chat, tz)
+        if not loop_pages or len(results) < 100:
+            break
+
+    if max_uid > offset:
+        _db.kv_set(db, "tg_update_offset", str(max_uid))
+
+
+def _handle_callback(cfg, db, cq, chat, tz):
+    tok = (cfg.get("telegram_bot_token") or "").strip()
+    cq_id = cq.get("id")
+    cb_data = (cq.get("data") or "").strip()
+    if tok and cq_id:
+        try:
+            requests.post(
+                f"https://api.telegram.org/bot{tok}/answerCallbackQuery",
+                json={"callback_query_id": cq_id},
+                timeout=10,
+            )
+        except Exception:
+            pass
+    if cb_data == "cb:status":
+        cmd, arg = "/status", ""
+    elif cb_data == "cb:toggle":
+        paused = _db.kv_get(db, "paused", "0") == "1"
+        cmd, arg = ("/resume" if paused else "/pause"), ""
+    elif cb_data == "cb:postnow":
+        cmd, arg = "/postnow", ""
+    elif cb_data == "cb:skip":
+        nxt = db.execute(
+            "SELECT id FROM reels WHERE status='pending' ORDER BY publish_at ASC LIMIT 1"
+        ).fetchone()
+        cmd, arg = "/skip", (str(nxt["id"]) if nxt else "")
+    else:
+        return
+    notify_text, audit_text = _dispatch(cfg, db, cmd, arg, chat, tz)
+    if notify_text:
+        notify(cfg, notify_text, chat_id=chat)
+    _db.record_command(db, chat, f"callback:{cb_data}", audit_text[:200])
 
 
 def _handle_command(cfg, db, msg, chat, tz):
@@ -176,22 +232,24 @@ def _handle_command(cfg, db, msg, chat, tz):
     cmd = cmd_parts[0].lower().split("@")[0]
     arg = cmd_parts[1].strip() if len(cmd_parts) > 1 else ""
 
-    result = _dispatch(cfg, db, cmd, arg, chat, tz)
-    notify(cfg, result, chat_id=chat)
-    _db.record_command(db, chat, cmd, result[:200])
+    notify_text, audit_text = _dispatch(cfg, db, cmd, arg, chat, tz)
+    if notify_text:
+        notify(cfg, notify_text, chat_id=chat)
+    _db.record_command(db, chat, cmd, audit_text[:200])
 
 
 def _dispatch(cfg, db, cmd, arg, chat, tz):
-    from db import kv_set, kv_get, set_status
+    from db import kv_set, kv_get
     import main_mod as _main
 
-    now_utc = _utcnow()
     if cmd == "/pause":
         kv_set(db, "paused", "1")
-        return "⏸️ Autopilot PAUSED. Ab koi nayi reel post nahi hogi. /resume bhejo chalu karne ke liye."
+        msg = "⏸️ Autopilot PAUSED. Ab koi nayi reel post nahi hogi. /resume bhejo chalu karne ke liye."
+        return msg, msg
     if cmd == "/resume":
         kv_set(db, "paused", "0")
-        return "▶️ Autopilot RESUMED! Scheduled reels apne time par post hongi."
+        msg = "▶️ Autopilot RESUMED! Scheduled reels apne time par post hongi."
+        return msg, msg
     if cmd == "/postnow":
         nxt = db.execute(
             "SELECT * FROM reels WHERE status='pending' ORDER BY publish_at ASC LIMIT 1"
@@ -203,8 +261,10 @@ def _dispatch(cfg, db, cmd, arg, chat, tz):
                 (_utcnow_iso(), nxt["id"]),
             )
             db.commit()
-            return f"🚀 Reel #{nxt['id']} ko turant queue ke top par la diya hai — isi tick me post ho rahi hai!"
-        return "Queue me koi pending reel nahi hai."
+            msg = f"🚀 Reel #{nxt['id']} ko turant queue ke top par la diya hai — isi tick me post ho rahi hai!"
+            return msg, msg
+        msg = "Queue me koi pending reel nahi hai."
+        return msg, msg
     if cmd == "/status":
         paused = kv_get(db, "paused", "0") == "1"
         nxt = db.execute(
@@ -217,32 +277,41 @@ def _dispatch(cfg, db, cmd, arg, chat, tz):
             f"Next Reel: {nxt_txt} | Queue Left: {q_left} reels"
         )
         notify(cfg, result, chat_id=chat, attach_btn=True)
-        return "status sent"
+        return None, "status sent"
     if cmd == "/settoken":
         if len(arg) < 20:
-            return "Usage: /settoken NAYA_INSTAGRAM_TOKEN"
+            msg = "Usage: /settoken NAYA_INSTAGRAM_TOKEN"
+            return msg, msg
         kv_set(db, "ig_token_enc", _encrypt(cfg, arg.encode()).decode())
         kv_set(db, "ig_token_at", _utcnow_iso())
         kv_set(db, "api_host_fp", "")
-        return "🔑 Naya Instagram token DB me encrypted save ho gaya! 60-day timer reset."
+        msg = "🔑 Naya Instagram token DB me encrypted save ho gaya! 60-day timer reset."
+        return msg, msg
     if cmd == "/menu":
         _send_menu(cfg, chat)
-        return "menu opened"
+        return None, "menu opened"
     if cmd == "/skip":
-        return _cmd_skip(db, arg)
+        msg = _cmd_skip(db, arg)
+        return msg, msg
     if cmd == "/delete":
-        return _cmd_delete(db, arg)
+        msg = _cmd_delete(db, arg)
+        return msg, msg
     if cmd == "/addquote":
-        return _cmd_addquote(cfg, db, arg, tz)
+        msg = _cmd_addquote(cfg, db, arg, tz)
+        return msg, msg
     if cmd == "/preview":
-        return _cmd_preview(cfg, db, arg)
+        msg = _cmd_preview(cfg, db, arg, chat_id=chat)
+        return msg, msg
     if cmd == "/remix":
-        return _cmd_remix(cfg, db, arg, _main)
+        msg = _cmd_remix(cfg, db, arg, _main)
+        return msg, msg
     if cmd == "/start" and arg.startswith("remix_"):
         raw_id = arg.replace("remix_", "").strip()
-        return _cmd_remix(cfg, db, raw_id, _main) if raw_id.isdigit() else "Usage: /start remix_<reel_id>"
-    return ("Known commands: /menu /pause /resume /postnow /status /settoken "
-            "/skip <id> /delete <id> /addquote line1 | line2 | caption /preview [id] /remix [id|top]")
+        msg = _cmd_remix(cfg, db, raw_id, _main) if raw_id.isdigit() else "Usage: /start remix_<reel_id>"
+        return msg, msg
+    msg = ("Known commands: /menu /pause /resume /postnow /status /settoken "
+           "/skip <id> /delete <id> /addquote line1 | line2 | caption /preview [id] /remix [id|top]")
+    return msg, msg
 
 
 def _send_menu(cfg, chat):
@@ -257,12 +326,12 @@ def _send_menu(cfg, chat):
             {"text": "🚀 Post Now", "callback_data": "cb:postnow"},
             {"text": "⏭️ Skip Next", "callback_data": "cb:skip"},
         ],
-        [
-            {"text": "📊 View Analytics", "web_app": {"url": (cfg.get("mini_app_url") or "")}},
-        ],
     ]
+    mini_url = (cfg.get("mini_app_url") or "").strip()
+    if mini_url.startswith("https://"):
+        keyboard.append([{"text": "📊 View Analytics", "web_app": {"url": mini_url}}])
     try:
-        requests.post(
+        r = requests.post(
             f"https://api.telegram.org/bot{tok}/sendMessage",
             json={
                 "chat_id": chat,
@@ -271,6 +340,8 @@ def _send_menu(cfg, chat):
             },
             timeout=20,
         )
+        if r.status_code >= 400:
+            logger.warning("menu send API error: %s", r.text[:200])
     except Exception as e:
         logger.warning("menu send error: %s", str(e)[:120])
 
@@ -304,32 +375,47 @@ def _cmd_delete(db, arg):
 def _cmd_addquote(cfg, db, arg, tz):
     """Manual injection: /addquote line1 | line2 | optional_caption (#107)."""
     parts = [p.strip() for p in arg.split("|")]
-    if len(parts) < 2:
+    if len(parts) < 2 or not parts[0] or not parts[1]:
         return "Usage: /addquote line1 | line2 | optional_caption"
     line1, line2 = parts[0], parts[1]
-    caption = parts[2] if len(parts) > 2 else f"{line1} {line2}\n\n#reelsindia #mindset"
-    from db import set_status
-    today = _utcnow().astimezone(tz).date().isoformat()
-    slot = cfg["slots"][0]
-    when = dt.datetime.fromisoformat(today).replace(
-        hour=int(slot.split(":")[0]), minute=int(slot.split(":")[1]), tzinfo=tz
-    )
-    if when <= _utcnow():
-        when += dt.timedelta(days=1)
+    caption = parts[2] if len(parts) > 2 and parts[2] else f"{line1} {line2}\n\n#reelsindia #mindset"
+    now_utc = _utcnow()
+    today_local = now_utc.astimezone(tz).date()
+
+    chosen = None
+    for d_off in range(0, 15):
+        cand_date = today_local + dt.timedelta(days=d_off)
+        day_iso = cand_date.isoformat()
+        use_slots = list(cfg["weekend_slots"]) if cand_date.weekday() >= 5 else list(cfg["slots"])
+        for slot in use_slots:
+            h, m = map(int, slot.split(":"))
+            when = dt.datetime(cand_date.year, cand_date.month, cand_date.day, h, m, tzinfo=tz)
+            if when <= now_utc:
+                continue
+            if not db.execute("SELECT 1 FROM reels WHERE day=? AND slot=?", (day_iso, slot)).fetchone():
+                chosen = (day_iso, slot, when)
+                break
+        if chosen:
+            break
+
+    if not chosen:
+        return "Agle 14 dino me koi khali slot nahi mila."
+    day_iso, slot, when = chosen
+    publish_utc = when.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
     db.execute(
         "INSERT INTO reels(day,slot,line1,line2,caption,publish_at,status,updated_at,topic,mood,reel_format,tag_text,first_comment) "
-        "VALUES(?,?,?,?,?,'pending',?,?,?,?,?,?,?)",
+        "VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?)",
         (
-            today, slot, line1, line2, caption,
-            _utcnow_iso(), _utcnow_iso(),
+            day_iso, slot, line1, line2, caption,
+            publish_utc, _utcnow_iso(),
             "Manual", "dark", "standard", "MANUAL ADD", "",
         ),
     )
     db.commit()
-    return f"✅ Naya quote add kar diya queue mein: '{line1} / {line2}'"
+    return f"✅ Naya quote add kar diya ({day_iso} {slot}): '{line1} / {line2}'"
 
 
-def _cmd_preview(cfg, db, arg):
+def _cmd_preview(cfg, db, arg, chat_id=None):
     """Render quote PNG and send via Telegram (#108)."""
     import make_reels_1 as mr
     import tempfile, os as _os
@@ -349,24 +435,29 @@ def _cmd_preview(cfg, db, arg):
             return "Koi pending reel nahi hai preview ke liye."
 
     tok = cfg.get("telegram_bot_token")
-    chat = str(cfg.get("telegram_chat_id") or "")
+    chats = _admin_chats(cfg, chat_id)
+    chat = chats[0] if chats else ""
     if not tok or not chat:
         return "Telegram token/chat configure nahi hai."
 
+    palette = mr.MOOD_PALETTES.get(row["mood"] or "dark", mr.MOOD_PALETTES["dark"])
     with tempfile.TemporaryDirectory() as td:
         png = _os.path.join(td, "preview.png")
         mr.create_quote_image(
             row["line1"], row["line2"], png,
             tag_text=row["tag_text"] or f"REMINDER #{row['id']:02d}",
+            palette=palette,
         )
         try:
             with open(png, "rb") as f:
-                requests.post(
+                r = requests.post(
                     f"https://api.telegram.org/bot{tok}/sendPhoto",
                     data={"chat_id": chat, "caption": f"🔍 Preview Reel #{row['id']}\n{row['line1']} / {row['line2']}"[:1000]},
                     files={"photo": ("preview.png", f)},
                     timeout=30,
                 )
+            if r.status_code >= 400:
+                return f"Preview fail (HTTP {r.status_code}): {r.text[:160]}"
             return f"🔍 Reel #{row['id']} preview bheja Telegram par."
         except Exception as e:
             return f"Preview fail: {str(e)[:200]}"

@@ -137,7 +137,7 @@ def _migrate_db(db):
 
 def open_db(path=None):
     path = path or DB_PATH
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     db = sqlite3.connect(path, timeout=30)
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
@@ -199,6 +199,8 @@ def is_duplicate_caption(db, caption, threshold_days=60):
         return False
     try:
         last_dt = dt.datetime.fromisoformat(last)
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=dt.timezone.utc)
         if (dt.datetime.now(dt.timezone.utc) - last_dt).days <= threshold_days:
             return True
     except Exception:

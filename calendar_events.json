@@ -1,6 +1,5 @@
 {
   "fixed_dates": [
-    # Original dates preserved
     {
       "mm_dd": "01-01",
       "name": "New Year Reset",
@@ -49,8 +48,6 @@
       "mood": "peace",
       "prompt_hint": "Ghar ki zimmedari, maa-baap ke silent sacrifices aur inner peace par save-worthy quotes."
     },
-
-    # NEW: 25+ Indian cultural dates (#186 expanded calendar)
     {
       "mm_dd": "01-05",
       "name": "Bhogi & Harvest Festival",
@@ -73,7 +70,7 @@
       "mm_dd": "01-25",
       "name": "Vasant Panchami - Spring Festival",
       "mood": "peace",
-      "prompt_hint": "Season of change, basant ka rang, vidya ki devi, peela rang, naye sur."}
+      "prompt_hint": "Season of change, basant ka rang, vidya ki devi, peela rang, naye sur."
     },
     {
       "mm_dd": "02-02",
@@ -97,265 +94,266 @@
       "mm_dd": "03-15",
       "name": "Holika Dahan",
       "mood": "dark",
-      "prompt_hint": "Good over evil, Holika dahan agni, bura na maano hoolika."}
+      "prompt_hint": "Good over evil, Holika dahan agni, bura na maano hoolika."
     },
     {
       "mm_dd": "03-17",
       "name": "Saint Ravidas Jayanti",
       "mood": "peace",
-      "prompt_hint": "Saint Ravidas, bhakti, sangat, sabko sanmati dene ki dua."}
+      "prompt_hint": "Saint Ravidas, bhakti, sangat, sabko sanmati dene ki dua."
     },
     {
       "mm_dd": "03-30",
       "name": "Ram Navami",
       "mood": "peace",
-      "prompt_hint": "Lord Ram's birth, Maryada Purushottam, ideal king, Maryada, shishtachar."}
+      "prompt_hint": "Lord Ram's birth, Maryada Purushottam, ideal king, Maryada, shishtachar."
     },
     {
       "mm_dd": "04-04",
       "name": "Mahavir Jayanti",
       "mood": "peace",
-      "prompt_hint": "Mahavir Jain, ahimsa, non-violence, compassion, supreme truth."}
+      "prompt_hint": "Mahavir Jain, ahimsa, non-violence, compassion, supreme truth."
     },
     {
       "mm_dd": "04-14",
       "name": "Dr. B.R. Ambedkar Jayanti",
       "mood": "motivation",
-      "prompt_hint": "Constitution architect, social justice, equality, empowerment, educate, agitate, organise."}
+      "prompt_hint": "Constitution architect, social justice, equality, empowerment, educate, agitate, organise."
     },
     {
       "mm_dd": "04-17",
       "name": "Hanuman Jayanti",
       "mood": "motivation",
-      "prompt_hint": "Hanumanji, strength, devotion, courage, service, bhakti yoga."}
+      "prompt_hint": "Hanumanji, strength, devotion, courage, service, bhakti yoga."
     },
     {
       "mm_dd": "04-21",
       "name": "World Creativity and Innovation",
       "mood": "motivation",
-      "prompt_hint": "Creativity, innovation, new ideas, thinking outside the box, art and imagination."}
+      "prompt_hint": "Creativity, innovation, new ideas, thinking outside the box, art and imagination."
     },
     {
       "mm_dd": "05-01",
       "name": "Labor Day / May Day",
       "mood": "motivation",
-      "prompt_hint": "Workers' rights, labor class, hard work, respect for all professions."}
+      "prompt_hint": "Workers' rights, labor class, hard work, respect for all professions."
     },
     {
       "mm_dd": "05-03",
       "name": "Rabindra Jayanti",
       "mood": "peace",
-      "prompt_hint": "Rabindranath Tagore, poet, novelist, philosopher, Gitanjali, wisdom."}
+      "prompt_hint": "Rabindranath Tagore, poet, novelist, philosopher, Gitanjali, wisdom."
     },
     {
       "mm_dd": "05-08",
       "name": "Buddha Purnima",
       "mood": "peace",
-      "prompt_hint": "Buddha's birth enlightenment, peace, compassion, mindfulness, end suffering."}
+      "prompt_hint": "Buddha's birth enlightenment, peace, compassion, mindfulness, end suffering."
     },
     {
       "mm_dd": "05-12",
       "name": "Mother's Day",
       "mood": "peace",
-      "prompt_hint": "Maa ke blessings, silent sacrifices, maternal love, parabhini darwaaza."}
+      "prompt_hint": "Maa ke blessings, silent sacrifices, maternal love, parabhini darwaaza."
     },
     {
       "mm_dd": "05-15",
       "name": "Teacher's Day (India)",
       "mood": "peace",
-      "prompt_hint": "Dr. Sarvepalli Radhakrishnan, guru shishya parampara, education, wisdom."}
+      "prompt_hint": "Dr. Sarvepalli Radhakrishnan, guru shishya parampara, education, wisdom."
     },
     {
       "mm_dd": "05-26",
       "name": "Vijay Diwas",
       "mood": "motivation",
-      "prompt_hint": "1971 India-Pakistan war victory, armed forces, victory, nationalism."}
+      "prompt_hint": "1971 India-Pakistan war victory, armed forces, victory, nationalism."
     },
     {
       "mm_dd": "06-05",
       "name": "World Environment Day",
       "mood": "peace",
-      "prompt_hint": "Mother Earth, environment, sustainability, nature, climate, green living."}
+      "prompt_hint": "Mother Earth, environment, sustainability, nature, climate, green living."
     },
     {
       "mm_dd": "06-15",
       "name": "Father's Day",
       "mood": "peace",
-      "prompt_hint": "Pita ke blessings, silent teachings, fatherly wisdom, role model."}
+      "prompt_hint": "Pita ke blessings, silent teachings, fatherly wisdom, role model."
     },
     {
       "mm_dd": "06-21",
       "name": "International Yoga Day",
       "mood": "peace",
-      "prompt_hint": "Yoga, mind-body-soul balance, sukh, shantim, asanas, pranayama."}
+      "prompt_hint": "Yoga, mind-body-soul balance, sukh, shantim, asanas, pranayama."
     },
     {
       "mm_dd": "07-06",
       "name": "Guru Purnima",
       "mood": "peace",
-      "prompt_hint": "Guru shishya parampara, teacher guidance, wisdom transmission, gratitude."}
+      "prompt_hint": "Guru shishya parampara, teacher guidance, wisdom transmission, gratitude."
     },
     {
       "mm_dd": "07-15",
       "name": "World Youth Skills Day",
       "mood": "motivation",
-      "prompt_hint": "Skills, vocational training, entrepreneurship, young entrepreneurs, career."}
+      "prompt_hint": "Skills, vocational training, entrepreneurship, young entrepreneurs, career."
     },
     {
       "mm_dd": "07-28",
       "name": "Kargil Vijay Diwas",
       "mood": "motivation",
-      "prompt_hint": "Kargil war victory, martyrs, armed forces, national security, sacrifice."}
+      "prompt_hint": "Kargil war victory, martyrs, armed forces, national security, sacrifice."
     },
     {
       "mm_dd": "08-07",
       "name": "Jhulan Purnima",
       "mood": "peace",
-      "prompt_hint": "Raksha Bandhan prelude, Krishna-Subhadra, sibling bond, sacred thread."}
+      "prompt_hint": "Raksha Bandhan prelude, Krishna-Subhadra, sibling bond, sacred thread."
     },
     {
       "mm_dd": "08-12",
       "name": "Independence Day (India)",
       "mood": "motivation",
-      "prompt_hint": "15 August 1947, azadi, freedom fighters, nation building, tricolor."}
+      "prompt_hint": "15 August 1947, azadi, freedom fighters, nation building, tricolor."
     },
     {
       "mm_dd": "08-15",
       "name": "Parsi New Year (Navroz)",
       "mood": "peace",
-      "prompt_hint": "Nowruz, new beginning, spring renewal, Zoroastrian traditions."}
+      "prompt_hint": "Nowruz, new beginning, spring renewal, Zoroastrian traditions."
     },
     {
       "mm_dd": "08-19",
       "name": "Raksha Bandhan",
       "mood": "peace",
-      "prompt_hint": "Rakhi, brother-sister bond, protection, sibling love, sacred thread ceremony."}
+      "prompt_hint": "Rakhi, brother-sister bond, protection, sibling love, sacred thread ceremony."
     },
     {
       "mm_dd": "08-29",
       "name": "Janmashtami",
       "mood": "peace",
-      "prompt_hint": "Lord Krishna, leela, butter chori, divine play, mischief, wisdom."}
+      "prompt_hint": "Lord Krishna, leela, butter chori, divine play, mischief, wisdom."
     },
     {
       "mm_dd": "09-05",
       "name": "Teacher's Day (UN)",
       "mood": "peace",
-      "prompt_hint": "UN Teacher's Day, educators, mentors, guiding light, knowledge sharing."}
+      "prompt_hint": "UN Teacher's Day, educators, mentors, guiding light, knowledge sharing."
     },
     {
       "mm_dd": "09-10",
       "name": "Ganesh Chaturthi",
       "mood": "peace",
-      "prompt_hint": "Ganpati bappa, buddhi, buddhibuddhi, removing obstacles, new beginnings."}
+      "prompt_hint": "Ganpati bappa, buddhi, buddhibuddhi, removing obstacles, new beginnings."
     },
     {
       "mm_dd": "09-15",
       "name": "International Day of Democracy",
       "mood": "peace",
-      "prompt_hint": "Democracy, people's power, voting, governance, institutions, freedom."}
+      "prompt_hint": "Democracy, people's power, voting, governance, institutions, freedom."
     },
     {
       "mm_dd": "10-02",
       "name": "Gandhi Jayanti",
       "mood": "peace",
-      "prompt_hint": "Mahatma Gandhi, non-violity, truth, satyagraha, bapu, 2 october."}
+      "prompt_hint": "Mahatma Gandhi, non-violity, truth, satyagraha, bapu, 2 october."
     },
     {
       "mm_dd": "10-08",
       "name": "Indian Air Force Day",
       "mood": "motivation",
-      "prompt_hint": "IAF, air warriors, sky guardians, national security, aerial might."}
+      "prompt_hint": "IAF, air warriors, sky guardians, national security, aerial might."
     },
     {
       "mm_dd": "10-11",
       "name": "Maha Saptami",
       "mood": "dark",
-      "prompt_hint": "Durga Puja start, seven forms of Durga, divine feminine, shakti."}
+      "prompt_hint": "Durga Puja start, seven forms of Durga, divine feminine, shakti."
     },
     {
       "mm_dd": "10-12",
       "name": "Maha Ashtami",
       "mood": "dark",
-      "prompt_hint": "Durga Puja, eighth night, divine mother, powerful forms."}
+      "prompt_hint": "Durga Puja, eighth night, divine mother, powerful forms."
     },
     {
       "mm_dd": "10-13",
       "name": "Maha Navami",
       "mood": "dark",
-      "prompt_hint": "Durga Puja navami, ninth night, finale, vijayadashmi approaching."}
+      "prompt_hint": "Durga Puja navami, ninth night, finale, vijayadashmi approaching."
     },
     {
       "mm_dd": "10-17",
       "name": "Vijayadashmi / Dussehra",
       "mood": "peace",
-      "prompt_hint": "Good over evil, Ram-Ravan, victory, triumph, burning of effigies."}
+      "prompt_hint": "Good over evil, Ram-Ravan, victory, triumph, burning of effigies."
     },
     {
       "mm_dd": "10-20",
       "name": "Valmiki Jayanti",
       "mood": "peace",
-      "prompt_hint": "Maharishi Valmiki, Ramayana, adikavi, epic poetry, culture."}
+      "prompt_hint": "Maharishi Valmiki, Ramayana, adikavi, epic poetry, culture."
     },
     {
       "mm_dd": "10-21",
       "name": "Karwa Chauth",
       "mood": "peace",
-      "prompt_hint": "Karwa Chauth, wives fasting, husband's long life, marital love."}
+      "prompt_hint": "Karwa Chauth, wives fasting, husband's long life, marital love."
     },
     {
       "mm_dd": "10-31",
       "name": "Naraka Chaturdashi",
       "mood": "dark",
-      "prompt_hint": "Choti Diwali, narak chaturdashi, evil destruction, light over dark."}
+      "prompt_hint": "Choti Diwali, narak chaturdashi, evil destruction, light over dark."
     },
     {
       "mm_dd": "11-05",
       "name": "Guru Nanak Jayanti",
       "mood": "peace",
-      "prompt_hint": "Guru Nanak, ik onkar, equality, langar, compassion, Sikh wisdom."}
+      "prompt_hint": "Guru Nanak, ik onkar, equality, langar, compassion, Sikh wisdom."
     },
     {
       "mm_dd": "11-08",
       "name": "Chhath Puja (evening)",
       "mood": "peace",
-      "prompt_hint": "Chhath, sun god, arghya, riverbank, purity, fertility, thanksgiving."}
+      "prompt_hint": "Chhath, sun god, arghya, riverbank, purity, fertility, thanksgiving."
     },
     {
       "mm_dd": "11-15",
       "name": "Bhai Dooj",
       "mood": "peace",
-      "prompt_hint": "Bhai Dooj, brother-sister bond, yama-daan, sibling love."}
+      "prompt_hint": "Bhai Dooj, brother-sister bond, yama-daan, sibling love."
     },
     {
       "mm_dd": "11-15",
       "name": "Jagaddhatri Puja",
       "mood": "peace",
-      "prompt_hint": "Jagaddhatri, divine mother, victory, wisdom, compassion."}
+      "prompt_hint": "Jagaddhatri, divine mother, victory, wisdom, compassion."
     },
     {
       "mm_dd": "11-22",
       "name": "Guru Gadi",
       "mood": "peace",
-      "prompt_hint": "Guru Gadi Gurpurab, Sikh Guru succession, guruship, legacy."}
+      "prompt_hint": "Guru Gadi Gurpurab, Sikh Guru succession, guruship, legacy."
     },
     {
       "mm_dd": "12-07",
       "name": "Vijay Sankramana",
       "mood": "peace",
-      "prompt_hint": "Sankranthi transition, Makar Sankranti, Uttarayan, harvest festival."}
+      "prompt_hint": "Sankranthi transition, Makar Sankranti, Uttarayan, harvest festival."
     },
     {
       "mm_dd": "12-14",
       "name": "Christmas",
       "mood": "peace",
-      "prompt_hint": "Christmas, Christmas Day, Jesus birth, celebration, love."}
+      "prompt_hint": "Christmas, Christmas Day, Jesus birth, celebration, love."
     },
     {
       "mm_dd": "12-25",
       "name": "Christmas Day",
       "mood": "peace",
-      "prompt_hint": "Christmas celebration, Jesus birth, love, giving, joy."}
+      "prompt_hint": "Christmas celebration, Jesus birth, love, giving, joy."
+    }
   ],
   "date_ranges": [
     {
@@ -377,16 +375,16 @@
       "end_mm_dd": "08-31",
       "name": "Sawan / Shravan Month",
       "mood": "peace",
-      "prompt_hint": "Sawan month, Shiva bhakti, monsoon, rains, spiritual period."}
+      "prompt_hint": "Sawan month, Shiva bhakti, monsoon, rains, spiritual period."
     },
     {
       "start_mm_dd": "09-25",
       "end_mm_dd": "10-20",
       "name": "Festival Season Build-up",
       "mood": "motivation",
-      "prompt_hint": "Durga Puja, Dussehra, Diwali preparation, festive mood, shopping."}
+      "prompt_hint": "Durga Puja, Dussehra, Diwali preparation, festive mood, shopping."
     }
-  ,
+  ],
   "weekly_moods": [
     {
       "weekday": 0,
@@ -410,6 +408,7 @@
       "max_hour": 23,
       "name": "Wednesday Night Hump",
       "mood": "motivation",
-      "prompt_hint": "Weekend over, mid-week boost, hump day strength, pushing through."}
+      "prompt_hint": "Weekend over, mid-week boost, hump day strength, pushing through."
     }
-]
+  ]
+}

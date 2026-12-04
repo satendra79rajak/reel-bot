@@ -8,7 +8,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wghtlight@300;400;500;600;700&family=Noto+Color+Emoji&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Color+Emoji&display=swap" rel="stylesheet">
   <style>
     :root {
       --bg: var(--tg-theme-bg-color, #0e1117);
@@ -139,6 +139,62 @@
     .status-pill.live {
       background: var(--green-soft);
       color: var(--green);
+    }
+
+    .status-pill.demo {
+      background: var(--amber-soft);
+      color: var(--amber);
+    }
+
+    .brand-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .icon-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-secondary);
+      color: var(--text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 15px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+
+    .icon-btn:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+
+    .insights-alert {
+      display: none;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--amber-soft);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: var(--text);
+      font-size: 12px;
+      margin-bottom: 10px;
+    }
+
+    .insights-alert.show {
+      display: block;
     }
 
     .token-badge {
@@ -403,9 +459,9 @@
 
     /* Best-time-to-post Heatmap */
     .heatmap-grid {
-      display: grid;
-      grid-template-columns: repeat(7, 1fr);
-      gap: 2px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
       margin-bottom: 10px;
     }
 
@@ -449,6 +505,8 @@
       border-radius: var(--radius-sm);
       padding: 8px 10px;
       text-align: center;
+      cursor: pointer;
+      transition: all 0.15s;
     }
 
     .format-kpi-card.active {
@@ -1051,6 +1109,47 @@
       padding: 3px 6px;
       font-size: 10px;
     }
+
+    .remix-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      cursor: pointer;
+      margin-top: 8px;
+      transition: all 0.15s;
+    }
+
+    .remix-btn:hover {
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+
+    .live-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      margin-right: 5px;
+      vertical-align: middle;
+    }
+
+    .row-meta-strip {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      padding: 0 10px 7px !important;
+      border-right: none !important;
+    }
   </style>
 </head>
 <body>
@@ -1152,13 +1251,13 @@
       </div>
 
       <!-- Best-time-to-post Heatmap -->
-      <section class="heatmap-grid" aria-label="Best Time to Post Heatmap" id="heatmapGrid"></div>
+      <section class="heatmap-grid" aria-label="Best Time to Post Heatmap" id="heatmapGrid"></section>
 
       <!-- Quick Links -->
       <div class="quick-links" aria-label="Quick Links">
-        <button class="quick-link" onclick="window.open('https://github.com/lensbysatendra/reel-bot-main', '_blank')">GitHub</button>
-        <button class="quick-link" onclick="openTopicSettings()">Topics</button>
-        <button class="quick-link" onclick="openCalendar()">Calendar</button>
+        <button id="quickGithubBtn" class="quick-link" type="button">GitHub</button>
+        <button id="quickTopicsBtn" class="quick-link" type="button">Topics</button>
+        <button id="quickCalendarBtn" class="quick-link" type="button">Calendar</button>
       </div>
     </section>
 
@@ -1339,6 +1438,7 @@
         isLive: false,
         windowKey: "24h",
         sortBy: "latest",
+        filterFormat: "",
         dateMode: "single",
         filterStart: "",
         filterEnd: "",
@@ -1353,6 +1453,7 @@
         bestSlot: "09:00",      // best performing slot
         lastRefresh: 0,
         autoRefreshInterval: null,
+        visibilityBound: false,
       };
 
       // Telegram WebApp SDK Safe Handle
@@ -1462,23 +1563,13 @@
         }
 
         syncEl.textContent = "Fetching live data...";
+        let json;
         try {
           const sep = baseUrl.includes("?") ? "&" : "?";
           const res = await fetch(`${baseUrl}${sep}t=${Date.now()}`, { cache: "no-store" });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const json = await res.json();
+          json = await res.json();
           if (!json || !Array.isArray(json.reels)) throw new Error("Invalid JSON format");
-
-          state.data = json;
-          state.isLive = true;
-          badge.textContent = "Live";
-          badge.className = "status-pill live";
-          const genTime = json.generated_at ? new Date(json.generated_at).toLocaleString("en-IN", {
-            day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"
-          }) : "Just now";
-          syncEl.textContent = `Updated: ${genTime}`;
-          renderAll();
-          if (manualRefresh) showToast("Live analytics synced!");
         } catch (err) {
           state.data = DEMO_DATA;
           state.isLive = false;
@@ -1487,31 +1578,39 @@
           syncEl.textContent = "Live JSON not found yet — showing preview";
           renderAll();
           if (manualRefresh) showToast("Could not load live JSON yet; showing preview.");
+          return;
         }
+
+        state.data = json;
+        state.isLive = true;
+        badge.textContent = "Live";
+        badge.className = "status-pill live";
+        const genTime = json.generated_at ? new Date(json.generated_at).toLocaleString("en-IN", {
+          day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"
+        }) : "Just now";
+        syncEl.textContent = `Updated: ${genTime}`;
+        renderAll();
+        if (manualRefresh) showToast("Live analytics synced!");
       }
 
       // ================================================================
       // Reactive State: Format/KPI tracking
       // ================================================================
       function updateFormatKPIs(filteredReels) {
-        // Count reels by format
-        const formatCounts = {};
+        const formatCounts = { standard: 0, split: 0, list3: 0, carousel5: 0, question: 0 };
         filteredReels.forEach(r => {
           const fmt = r.reel_format || "standard";
           formatCounts[fmt] = (formatCounts[fmt] || 0) + 1;
         });
         state.formatKPIs.clear();
-        [ ...formatCounts ].forEach(([fmt, count]) => {
+        Object.entries(formatCounts).forEach(([fmt, count]) => {
           state.formatKPIs.set(fmt, count);
-          // Update KPI cards
           const card = document.querySelector(`.format-kpi-card[data-format="${fmt}"]`);
           if (card) {
             card.querySelector(".kpi-value").textContent = count;
-            card.classList.toggle("active", fmt === state.formatKPIs.keys().next().value);
+            card.classList.toggle("active", state.filterFormat ? fmt === state.filterFormat : fmt === "standard");
           }
         });
-        // Update main KPI strip
-        renderKPIs(filteredReels);
       }
 
       function updateMoodKPIs(filteredReels) {
@@ -1521,7 +1620,7 @@
           moodCounts[mood] = (moodCounts[mood] || 0) + 1;
         });
         state.moodKPIs.clear();
-        [ ...moodCounts ].forEach(([mood, count]) => {
+        Object.entries(moodCounts).forEach(([mood, count]) => {
           state.moodKPIs.set(mood, count);
         });
       }
@@ -1533,69 +1632,61 @@
         const grid = document.getElementById("heatmapGrid");
         if (!grid) return;
 
-        // Compute hourly distribution for last 30 days
-        const hourly = {}; // hour -> count
-        const weekly = {}; // weekday -> count
+        const hourly = {};
+        const weekly = {};
 
-        const now = new Date();
-        for (let i = 0; i < 30; i++) {
-          const d = new Date(now);
-          d.setUTCDate(d.getUTCDate() - i);
-          const weekday = d.getUTCDay();
-          const hour = d.getUTCHours();
-          weekly[weekday] = (weekly[weekday] || 0) + 1;
-          hourly[hour] = (hourly[hour] || 0) + 1;
-        }
-
-        // Also count from reels
         filteredReels.forEach(r => {
           const day = r.day || "";
-          if (!day) return;
-          const date = new Date(day + "T00:00:00Z");
-          if (!isNaN(date)) {
-            const h = date.getUTCHours();
-            const w = date.getUTCDay();
+          if (day) {
+            const date = new Date(day + "T00:00:00Z");
+            if (!isNaN(date)) {
+              const w = date.getUTCDay();
+              weekly[w] = (weekly[w] || 0) + 1;
+            }
+          }
+          if (r.slot && /^\d{1,2}:\d{2}$/.test(r.slot)) {
+            const h = parseInt(r.slot.split(":")[0], 10);
             hourly[h] = (hourly[h] || 0) + 1;
-            weekly[w] = (weekly[w] || 0) + 1;
           }
         });
 
-        // Generate cells
         const weekdayNames = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+        const maxWeekly = Math.max(1, ...Object.values(weekly), 0);
+        const maxHourly = Math.max(1, ...Object.values(hourly), 0);
         let html = "";
 
         // Weekly row
-        html += "<div style='display:grid;grid-template-columns:repeat(7,1fr);gap:2px;margin-bottom:4px;'>";
-        weekdayNames.forEach((_, i) => {
+        html += "<div style='display:grid;grid-template-columns:repeat(7,1fr);gap:4px;'>";
+        weekdayNames.forEach((name, i) => {
           const count = weekly[i] || 0;
-          const maxCount = 30;
-          const pct = Math.round(count / maxCount * 100);
-          html += `<div class="heatmap-cell" title="${weekdayNames[i]}: ${count} reels" style="background: ${count > 0 ? `linear-gradient(90deg, var(--accent), var(--accent-soft))` : 'var(--bg)'}; color: ${count > 0 ? '#fff' : 'var(--text-muted)'}">${pct>0 ? pct + '%' : '--'}</div>`;
+          const pct = Math.round((count / maxWeekly) * 100);
+          html += `<div class="heatmap-cell" data-heatmap-weekday="${i}" title="${name}: ${count} reels" style="background: ${count > 0 ? "linear-gradient(90deg, var(--accent), var(--accent-soft))" : "var(--bg)"}; color: ${count > 0 ? "#fff" : "var(--text-muted)"}">${name} ${count > 0 ? pct + "%" : "--"}</div>`;
         });
         html += "</div>";
 
-        // Hourly row (top 8 hours)
-        html += "<div style='display:grid;grid-template-columns:repeat(7,1fr);gap:2px;margin-bottom:4px;'>";
-        const topHours = Object.entries(hourly).sort((a, b) => b[1] - a[1]).slice(0, 8);
-        topHours.forEach(([h, count]) => {
+        // Hourly row (top 7 active hours)
+        html += "<div style='display:grid;grid-template-columns:repeat(7,1fr);gap:4px;'>";
+        const topHours = Object.entries(hourly)
+          .sort((a, b) => Number(b[1]) - Number(a[1]))
+          .slice(0, 7);
+        topHours.forEach(([hStr, count]) => {
+          const h = Number(hStr);
           const hourLabel = h % 12 === 0 ? 12 : h % 12;
           const ampm = h >= 12 ? "PM" : "AM";
-          const pct = Math.round(count / maxCount * 100);
-          html += `<div class="heatmap-cell" title="${h}:00 - ${ampm}: ${count} reels" style="background: ${count > 0 ? `linear-gradient(90deg, var(--amber), var(--amber-soft))` : 'var(--bg)'}; color: ${count > 0 ? '#fff' : 'var(--text-muted)'}">${ampm.slice(0,1)}${hourLabel} ${pct>0 ? '+' + pct + '%' : ''}</div>`;
+          const pct = Math.round((count / maxHourly) * 100);
+          html += `<div class="heatmap-cell" data-heatmap-hour="${h}" title="${String(h).padStart(2, "0")}:00 (${ampm}): ${count} reels" style="background: ${count > 0 ? "linear-gradient(90deg, var(--amber), var(--amber-soft))" : "var(--bg)"}; color: ${count > 0 ? "#fff" : "var(--text-muted)"}">${hourLabel}${ampm[0]} ${pct}%</div>`;
         });
-        // Fill remaining cells
-        while (html.match(/<div class="heatmap-cell"/g).length < 7) {
-          html += '<div class="heatmap-cell"></div>';
+        for (let k = topHours.length; k < 7; k++) {
+          html += '<div class="heatmap-cell">--</div>';
         }
         html += "</div>";
 
         grid.innerHTML = html;
 
-        // Add click handlers
-        grid.querySelectorAll(".heatmap-cell:not(.active):not(:disabled)").forEach(cell => {
+        grid.querySelectorAll(".heatmap-cell").forEach(cell => {
+          if (!cell.dataset.heatmapWeekday && !cell.dataset.heatmapHour) return;
           cell.addEventListener("click", () => {
-            // This would navigate to that date range
-            showToast("Heatmap cell clicked - navigate to date range feature");
+            showToast(cell.getAttribute("title") || "Slot stats");
           });
         });
       }
@@ -1675,18 +1766,24 @@
           badgeHtml = '<span class="detail-pill" style="background:var(--bg);color:var(--text-muted);padding:2px 6px;border-radius:6px;font-size:10px;">ORIG</span>';
         }
 
+        const watchTxt = (m.avg_watch_time_ms !== null && m.avg_watch_time_ms !== undefined)
+          ? `${m.avg_watch_time_ms}ms` : "--";
+        const errPill = r.error
+          ? `<span class="detail-pill" style="background:var(--red-soft);color:var(--red);border-color:rgba(239,68,68,0.35);">Error: <strong>${escapeHtml(r.error)}</strong></span>`
+          : "";
+
         return `
-          <div class="excel-grid reel-row" data-reel-id="${r.id}" style="align-items:center;">
+          <div class="excel-grid reel-row" data-reel-id="${r.id}">
             <div>${escapeHtml(dateText)}</div>
             <div>${escapeHtml(reelLabel)}</div>
             <div class="${vTxt === "--" ? "metric-pending" : ""}">${vTxt}</div>
             <div class="${lTxt === "--" ? "metric-pending" : ""}">${lTxt}</div>
             <div class="${cTxt === "--" ? "metric-pending" : ""}">${cTxt}</div>
             <div>${renderFollowerCell(m.follower_increase)}</div>
-            <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;">
+            <div class="row-meta-strip">
               ${badgeHtml}
-              <span class="detail-pill" style="background:var(--surface);border:1px solid var(--border);color:var(--text-muted);padding:2px 6px;border-radius:6px;font-size:10px;">${r.reel_format || "standard"}</span>
-              <span class="detail-pill" style="background:var(--surface);border:1px solid var(--border);color:var(--text-muted);padding:2px 6px;border-radius:6px;font-size:10px;">${m.avg_watch_time_ms !== undefined ? m.avg_watch_time_ms + "ms" : "--"}</span>
+              <span class="detail-pill" style="background:var(--surface);border:1px solid var(--border);color:var(--text-muted);padding:2px 6px;border-radius:6px;font-size:10px;">${escapeHtml(r.reel_format || "standard")}</span>
+              <span class="detail-pill" style="background:var(--surface);border:1px solid var(--border);color:var(--text-muted);padding:2px 6px;border-radius:6px;font-size:10px;">${watchTxt}</span>
             </div>
           </div>
           <div class="reel-detail ${isOpen ? "open" : ""}" data-detail-id="${r.id}">
@@ -1698,6 +1795,7 @@
               <span class="detail-pill">Shares: <strong>${fmtNum(m.shares)}</strong></span>
               <span class="detail-pill">Saved: <strong>${fmtNum(m.saved)}</strong></span>
               <span class="detail-pill">Followers: <strong>${fBefore} → ${fAfter}</strong></span>
+              ${errPill}
             </div>
             <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
               <button type="button" class="remix-btn small" data-remix-id="${r.id}">
@@ -1715,11 +1813,14 @@
         countEl.textContent = `Showing ${filteredReels.length} reel${filteredReels.length === 1 ? "" : "s"} (${state.windowKey})`;
 
         if (filteredReels.length === 0) {
+          updateFormatKPIs(filteredReels);
+          updateMoodKPIs(filteredReels);
+          renderHeatmap(filteredReels);
           body.innerHTML = `
             <div class="empty-state">
               <h3>No reels found</h3>
-              <p>Is date filter ke liye koi reel record nahi mila.</p>
-              <button id="emptyClearBtn" class="btn-primary" type="button">Show All Dates</button>
+              <p>Is filter ke liye koi reel record nahi mila.</p>
+              <button id="emptyClearBtn" class="btn-primary" type="button">Show All Reels</button>
             </div>
           `;
           const btn = document.getElementById("emptyClearBtn");
@@ -1727,6 +1828,7 @@
             btn.addEventListener("click", () => {
               state.filterStart = "";
               state.filterEnd = "";
+              state.filterFormat = "";
               updateDateTriggerUI();
               renderAll();
             });
@@ -1852,12 +1954,22 @@
           html += `<div></div>`;
         }
 
+        const selStart = clampDate(state.draftStart);
+        const selEnd = state.draftMode === "range" ? clampDate(state.draftEnd) : "";
+        const rMin = selStart && selEnd ? (selStart <= selEnd ? selStart : selEnd) : selStart;
+        const rMax = selStart && selEnd ? (selStart <= selEnd ? selEnd : selStart) : selStart;
+
         for (let d = 1; d <= daysInMonth; d++) {
           const iso = `${state.calYear}-${String(state.calMonth + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
           const isFutureLocked = iso > MAX_DATE;
           const classes = ["cal-day"];
           if (avail.has(iso)) classes.push("has-data");
           else classes.push("no-data");
+          if (iso === selStart || (selEnd && iso === selEnd)) {
+            classes.push("selected");
+          } else if (rMin && rMax && iso > rMin && iso < rMax) {
+            classes.push("in-range");
+          }
 
           html += `<button type="button" class="${classes.join(" ")}" data-cal-iso="${iso}" ${isFutureLocked ? "disabled" : ""}>${d}</button>`;
         }
@@ -2172,26 +2284,40 @@
           loadAnalyticsData(true);
         });
 
-        // Format pill clicks
-        document.querySelectorAll(".format-pill").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            haptic("select");
-            document.querySelectorAll(".format-pill").forEach((b) => {
-              b.classList.toggle("active", b.dataset.format === btn.dataset.format);
-            });
-            // Update KPI strip
-            const format = btn.dataset.format;
-            const count = state.formatKPIs.get(format) || 0;
-            document.querySelectorAll(".format-kpi-card").forEach(c => {
-              c.querySelector(".kpi-value").textContent = format === "standard" ? count :
-                c.dataset.format === format ? count : "";
-            });
+        // Format pill & KPI card clicks (toggle format filter)
+        function toggleFormatFilter(format) {
+          haptic("select");
+          state.filterFormat = (state.filterFormat === format) ? "" : format;
+          document.querySelectorAll(".format-pill").forEach((b) => {
+            b.classList.toggle("active", state.filterFormat ? b.dataset.format === state.filterFormat : b.dataset.format === "standard");
           });
+          renderAll();
+        }
+
+        document.querySelectorAll(".format-pill").forEach((btn) => {
+          btn.addEventListener("click", () => toggleFormatFilter(btn.dataset.format));
         });
 
-        // Auto-refresh polling (#162)
-        let autoRefreshTimeout = null;
+        document.querySelectorAll(".format-kpi-card").forEach((card) => {
+          card.addEventListener("click", () => toggleFormatFilter(card.dataset.format));
+        });
 
+        // Quick Links
+        document.getElementById("quickGithubBtn").addEventListener("click", () => {
+          const host = window.location.hostname || "";
+          let repoUrl = "https://github.com/satendra79rajak/reel-bot";
+          if (host.endsWith(".github.io")) {
+            const owner = host.split(".")[0];
+            const pathParts = window.location.pathname.split("/").filter(Boolean);
+            const repo = pathParts.length > 0 ? pathParts[0] : `${owner}.github.io`;
+            repoUrl = `https://github.com/${owner}/${repo}`;
+          }
+          window.open(repoUrl, "_blank", "noopener");
+        });
+        document.getElementById("quickTopicsBtn").addEventListener("click", openTopicSettings);
+        document.getElementById("quickCalendarBtn").addEventListener("click", () => openDateModal());
+
+        // Auto-refresh polling (#162)
         function startAutoRefresh() {
           if (state.autoRefreshInterval) {
             clearInterval(state.autoRefreshInterval);
@@ -2203,231 +2329,22 @@
               loadAnalyticsData(false);
             }, 60000);
           }
-          // Also refresh when tab becomes visible
-          document.addEventListener("visibilitychange", () => {
-            if (document.visibilityState === "visible") {
-              loadAnalyticsData(false);
-            }
-          });
-        }
-
-        function stopAutoRefresh() {
-          if (state.autoRefreshInterval) {
-            clearInterval(state.autoRefreshInterval);
-            state.autoRefreshInterval = null;
+          if (!state.visibilityBound) {
+            state.visibilityBound = true;
+            document.addEventListener("visibilitychange", () => {
+              if (document.visibilityState === "visible") {
+                loadAnalyticsData(false);
+                if (!state.autoRefreshInterval) startAutoRefresh();
+              } else if (state.autoRefreshInterval) {
+                clearInterval(state.autoRefreshInterval);
+                state.autoRefreshInterval = null;
+              }
+            });
           }
         }
 
         // Initialize auto-refresh on load
         startAutoRefresh();
-
-        // 24h / 7d toggle
-        document.querySelectorAll(".seg-btn").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            haptic("select");
-            state.windowKey = btn.dataset.window;
-            document.querySelectorAll(".seg-btn").forEach((b) => {
-              const active = b.dataset.window === state.windowKey;
-              b.classList.toggle("active", active);
-              b.setAttribute("aria-selected", active ? "true" : "false");
-            });
-            renderAll();
-          });
-        });
-
-        // Sort pills
-        document.querySelectorAll(".sort-pill").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            haptic("select");
-            state.sortBy = btn.dataset.sort;
-            document.querySelectorAll(".sort-pill").forEach((b) => {
-              b.classList.toggle("active", b.dataset.sort === state.sortBy);
-            });
-            renderAll();
-          });
-        });
-
-        // Date filter triggers
-        document.getElementById("openDateFilterBtn").addEventListener("click", () => openDateModal());
-        document.getElementById("dateHeaderBtn").addEventListener("click", () => openDateModal());
-
-        // Table row expand
-        document.getElementById("tableBody").addEventListener("click", (e) => {
-          const remixBtn = e.target.closest(".remix-btn");
-          if (remixBtn && remixBtn.dataset.remixId) {
-            e.stopPropagation();
-            haptic("impact");
-            const rid = remixBtn.dataset.remixId;
-            const cmdText = `/remix ${rid}`;
-            const botUser = (state.data && state.data.bot_username) ? state.data.bot_username.replace(/^@/, "") : "";
-            try {
-              if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(cmdText).catch(() => {});
-              } else {
-                const ta = document.createElement("textarea");
-                ta.value = cmdText;
-                document.body.appendChild(ta);
-                ta.select();
-                document.execCommand("copy");
-                document.body.removeChild(ta);
-              }
-            } catch (_) {}
-            if (botUser && tg && typeof tg.openTelegramLink === "function") {
-              tg.openTelegramLink(`https://t.me/${botUser}?start=remix_${rid}`);
-              showToast(`♻️ Opening bot to remix Reel #${rid}...`);
-            } else {
-              showToast(`♻️ Copied "${cmdText}" — paste in bot chat to schedule remix!`);
-            }
-            return;
-          }
-          const grp = e.target.closest(".date-group-row");
-          if (grp && grp.dataset.groupDay) {
-            openDateModal(grp.dataset.groupDay);
-            return;
-          }
-          const row = e.target.closest(".reel-row");
-          if (row && row.dataset.reelId) {
-            haptic("select");
-            const id = Number(row.dataset.reelId);
-            if (state.expandedIds.has(id)) state.expandedIds.delete(id);
-            else state.expandedIds.add(id);
-            const det = document.querySelector(`[data-detail-id="${id}"]`);
-            if (det) det.classList.toggle("open", state.expandedIds.has(id));
-          }
-        });
-
-        // Calendar modal controls
-        document.getElementById("closeDateModalBtn").addEventListener("click", closeDateModal);
-        document.getElementById("cancelDateBtn").addEventListener("click", closeDateModal);
-        document.getElementById("dateModal").addEventListener("click", (e) => {
-          if (e.target.id === "dateModal") closeDateModal();
-        });
-
-        document.getElementById("modeSingleBtn").addEventListener("click", () => {
-          state.draftMode = "single";
-          state.draftEnd = "";
-          syncModalInputs();
-        });
-
-        document.getElementById("modeRangeBtn").addEventListener("click", () => {
-          state.draftMode = "range";
-          syncModalInputs();
-        });
-
-        document.getElementById("startDateInput").addEventListener("change", (e) => {
-          const val = e.target.value;
-          if (val && val > MAX_DATE) {
-            e.target.value = MAX_DATE;
-            state.draftStart = MAX_DATE;
-            showToast("Max selectable date is 28/12/2026");
-          } else {
-            state.draftStart = val;
-          }
-          renderCalendarGrid();
-        });
-
-        document.getElementById("endDateInput").addEventListener("change", (e) => {
-          const val = e.target.value;
-          if (val && val > MAX_DATE) {
-            e.target.value = MAX_DATE;
-            state.draftEnd = MAX_DATE;
-            showToast("Max selectable date is 28/12/2026");
-          } else {
-            state.draftEnd = val;
-          }
-          renderCalendarGrid();
-        });
-
-        document.getElementById("calPrevBtn").addEventListener("click", () => {
-          state.calMonth -= 1;
-          if (state.calMonth < 0) { state.calMonth = 11; state.calYear -= 1; }
-          renderCalendarGrid();
-        });
-
-        document.getElementById("calNextBtn").addEventListener("click", () => {
-          if (state.calYear > MAX_YEAR || (state.calYear === MAX_YEAR && state.calMonth >= MAX_MONTH)) return;
-          state.calMonth += 1;
-          if (state.calMonth > 11) { state.calMonth = 0; state.calYear += 1; }
-          renderCalendarGrid();
-        });
-
-        document.getElementById("calDaysGrid").addEventListener("click", (e) => {
-          const btn = e.target.closest(".cal-day");
-          if (!btn || btn.disabled) return;
-          const iso = btn.dataset.calIso;
-          if (!iso || iso > MAX_DATE) return;
-          haptic("select");
-
-          if (state.draftMode === "single") {
-            state.draftStart = iso;
-            state.draftEnd = "";
-          } else {
-            if (!state.draftStart || (state.draftStart && state.draftEnd)) {
-              state.draftStart = iso;
-              state.draftEnd = "";
-            } else {
-              state.draftEnd = iso;
-            }
-          }
-          syncModalInputs();
-        });
-
-        document.getElementById("calPrevBtn").addEventListener("click", () => {
-          state.calMonth -= 1;
-          if (state.calMonth < 0) { state.calMonth = 11; state.calYear -= 1; }
-          renderCalendarGrid();
-        });
-
-        document.getElementById("calNextBtn").addEventListener("click", () => {
-          if (state.calYear > MAX_YEAR || (state.calYear === MAX_YEAR && state.calMonth >= MAX_MONTH)) return;
-          state.calMonth += 1;
-          if (state.calMonth > 11) { state.calMonth = 0; state.calYear += 1; }
-          renderCalendarGrid();
-        });
-
-        document.getElementById("presetTodayBtn").addEventListener("click", () => {
-          const latest = getLatestAvailableDay();
-          state.draftMode = "single";
-          state.draftStart = clampDate(latest);
-          state.draftEnd = "";
-          syncModalInputs();
-        });
-
-        document.getElementById("preset7dBtn").addEventListener("click", () => {
-          const endIso = clampDate(getLatestAvailableDay());
-          const endDt = new Date(endIso + "T00:00:00Z");
-          endDt.setUTCDate(endDt.getUTCDate() - 6);
-          const startIso = endDt.toISOString().slice(0, 10);
-          state.draftMode = "range";
-          state.draftStart = startIso;
-          state.draftEnd = endIso;
-          syncModalInputs();
-        });
-
-        document.getElementById("presetClearBtn").addEventListener("click", () => {
-          state.draftStart = "";
-          state.draftEnd = "";
-          syncModalInputs();
-        });
-
-        document.getElementById("applyDateBtn").addEventListener("click", () => {
-          haptic("impact");
-          state.dateMode = state.draftMode;
-          state.filterStart = clampDate(state.draftStart);
-          state.filterEnd = state.draftMode === "range" ? clampDate(state.draftEnd) : "";
-          closeDateModal();
-          renderAll();
-        });
-
-        // Format pill clicks
-        document.querySelectorAll(".format-pill").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            haptic("select");
-            document.querySelectorAll(".format-pill").forEach((b) => {
-              b.classList.toggle("active", b.dataset.format === btn.dataset.format);
-            });
-          });
-        });
       }
 
       // ================================================================
@@ -2438,6 +2355,9 @@
         let list = all.filter((r) => {
           const day = (r.day || "").slice(0, 10);
           if (!day) return false;
+          if (state.filterFormat && (r.reel_format || "standard") !== state.filterFormat) {
+            return false;
+          }
           if (state.filterStart) {
             if (state.dateMode === "single" || !state.filterEnd) {
               if (day !== state.filterStart) return false;

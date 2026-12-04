@@ -68,6 +68,7 @@ def cmd_loop(args):
 def cmd_fill(args):
     cfg = cfg_mod.load_config()
     cfg_mod.require(cfg, ["cloudinary_api_secret"])
+    mm._sync_profile_paths(cfg)
     db = db_mod.open_db()
     mm.fill_schedule(cfg, db, args.quotes)
     mm.export_analytics_json(cfg, db)
@@ -76,6 +77,7 @@ def cmd_fill(args):
 
 def cmd_export(args):
     cfg = cfg_mod.load_config()
+    mm._sync_profile_paths(cfg)
     db = db_mod.open_db()
     mm.export_analytics_json(cfg, db)
     db.close()
@@ -83,6 +85,7 @@ def cmd_export(args):
 
 def cmd_healthcheck(args):
     cfg = cfg_mod.load_config()
+    mm._sync_profile_paths(cfg)
     mm.state_pull()
     db = db_mod.open_db()
     mm.check_posting_health(cfg, db, dry=False)
@@ -91,6 +94,7 @@ def cmd_healthcheck(args):
 
 def cmd_status(args):
     cfg = cfg_mod.load_config()
+    mm._sync_profile_paths(cfg)
     tz = __import__("zoneinfo").ZoneInfo(cfg["timezone"])
     db = db_mod.open_db()
     counts = {r["status"]: r["n"] for r in db.execute("SELECT status, COUNT(*) n FROM reels GROUP BY status")}
@@ -103,6 +107,7 @@ def cmd_status(args):
 def cmd_check(args):
     cfg = cfg_mod.load_config()
     cfg_mod.require(cfg, ["ig_access_token", "cloudinary_api_secret"])
+    mm._sync_profile_paths(cfg)
     db = db_mod.open_db()
     tok = mm.current_token(cfg, db)
     cfg["_host"] = mm.resolve_host(cfg, db, tok)

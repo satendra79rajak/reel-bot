@@ -49,7 +49,11 @@ jobs:
       GOOGLE_SHEET_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEET_WEBHOOK_URL }}
       TIMEZONE: ${{ vars.TIMEZONE }}
       REEL_SLOTS: ${{ vars.REEL_SLOTS }}
+      WEEKEND_SLOTS: ${{ vars.WEEKEND_SLOTS }}
       JITTER_MINUTES: ${{ vars.JITTER_MINUTES }}
+      DAYS_AHEAD: ${{ vars.DAYS_AHEAD }}
+      TOKEN_REFRESH_DAYS: ${{ vars.TOKEN_REFRESH_DAYS }}
+      NOTIFY_ON_POST: ${{ vars.NOTIFY_ON_POST }}
       EARLY_VIRAL_VIEWS: ${{ vars.EARLY_VIRAL_VIEWS }}
       IG_API_VERSION: ${{ vars.IG_API_VERSION }}
       IG_API_HOST: ${{ vars.IG_API_HOST }}
@@ -63,7 +67,11 @@ jobs:
       DISCORD_WEBHOOK_URL: ${{ vars.DISCORD_WEBHOOK_URL }}
       META_RATE_LIMIT_PCT: ${{ vars.META_RATE_LIMIT_PCT }}
       TELEGRAM_ADMIN_IDS: ${{ vars.TELEGRAM_ADMIN_IDS }}
+      TELEGRAM_CHANNEL_ID: ${{ vars.TELEGRAM_CHANNEL_ID }}
+      TELEGRAM_LOOP_PAGINATION: ${{ vars.TELEGRAM_LOOP_PAGINATION }}
+      LOCATION_ID: ${{ vars.LOCATION_ID }}
       PROFILE_DIR: ${{ vars.PROFILE_DIR }}
+      REELBOT_LOG_LEVEL: ${{ vars.REELBOT_LOG_LEVEL }}
 
     steps:
       - name: Checkout repository
