@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>@lensbysatendra — Reels Analytics Mini App</title>
+  <link rel="icon" type="image/jpeg" href="logo.jpg" />
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -100,16 +101,25 @@
     }
 
     .brand-icon {
-      width: 38px;
-      height: 38px;
-      border-radius: 11px;
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
       background: linear-gradient(135deg, #2563eb, #7c3aed);
       display: flex;
       align-items: center;
       justify-content: center;
       font-size: 18px;
       flex-shrink: 0;
+      overflow: hidden;
+      border: 1.5px solid var(--border-strong);
       box-shadow: 0 4px 12px rgba(59, 130, 246, 0.35);
+    }
+
+    .brand-icon img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
     }
 
     .brand-info {
@@ -569,13 +579,13 @@
 
     .excel-grid {
       display: grid;
-      grid-template-columns: minmax(82px, 1.18fr) 50px minmax(56px, 0.9fr) minmax(52px, 0.85fr) minmax(52px, 0.85fr) minmax(68px, 0.95fr);
+      grid-template-columns: minmax(82px, 1.18fr) 58px minmax(56px, 0.9fr) minmax(52px, 0.85fr) minmax(52px, 0.85fr) minmax(68px, 0.95fr);
       align-items: center;
     }
 
     @media (max-width: 420px) {
       .excel-grid {
-        grid-template-columns: 76px 42px 1fr 1fr 1fr 62px;
+        grid-template-columns: 76px 50px 1fr 1fr 1fr 62px;
         font-size: 12px;
       }
     }
@@ -607,6 +617,7 @@
 
     .excel-header > :nth-child(2) {
       text-align: center;
+      white-space: nowrap;
     }
 
     .excel-header > :last-child {
@@ -1157,7 +1168,7 @@
     <!-- Top Header -->
     <header class="header">
       <div class="brand">
-        <div class="brand-icon">📊</div>
+        <div class="brand-icon"><img src="logo.jpg" alt="@lensbysatendra" /></div>
         <div class="brand-info">
           <div class="brand-title">
             <span id="accountName">@lensbysatendra</span>
@@ -1285,17 +1296,12 @@
     </section>
   </div>
 
-  <!-- Interactive Calendar / Date Filter Modal (locked to <= 28/12/2026) -->
+  <!-- Interactive Calendar / Date Filter Modal (lower limit 01/12/2026) -->
   <div class="modal-backdrop" id="dateModal" aria-hidden="true">
     <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="dateModalTitle">
       <div class="modal-head">
         <div class="modal-title" id="dateModalTitle">📅 Filter by Date</div>
         <button id="closeDateModalBtn" class="icon-btn" type="button" aria-label="Close">✕</button>
-      </div>
-
-      <div class="limit-notice">
-        <span>🔒</span>
-        <span>Strict limit active: maximum selectable date is <strong>28/12/2026</strong>.</span>
       </div>
 
       <div class="mode-tabs">
@@ -1306,11 +1312,11 @@
       <div id="dateInputsWrap" class="date-inputs single">
         <div class="field">
           <label id="startDateLabel" for="startDateInput">Select Date</label>
-          <input id="startDateInput" type="date" max="2026-12-28" />
+          <input id="startDateInput" type="date" min="2026-12-01" />
         </div>
         <div class="field" id="endDateField" style="display:none;">
           <label for="endDateInput">To Date</label>
-          <input id="endDateInput" type="date" max="2026-12-28" />
+          <input id="endDateInput" type="date" min="2026-12-01" />
         </div>
       </div>
 
@@ -1371,11 +1377,11 @@
       "use strict";
 
       // ================================================================
-      // Strict Date Limit: 28/12/2026 (28 December 2026)
+      // Lower Date Limit: 01/12/2026 (1 December 2026) onward
       // ================================================================
-      const MAX_DATE = "2026-12-28";
-      const MAX_YEAR = 2026;
-      const MAX_MONTH = 11;
+      const MIN_DATE = "2026-12-01";
+      const MIN_YEAR = 2026;
+      const MIN_MONTH = 11;
 
       const STORAGE_URL_KEY = "v10_analytics_json_url";
       const STORAGE_THEME_KEY = "v10_analytics_theme";
@@ -1387,16 +1393,16 @@
         version: "v10-analytics",
         account: "@lensbysatendra",
         timezone: "Asia/Kolkata",
-        generated_at: "2026-11-29T12:00:00+00:00",
+        generated_at: "2026-12-04T12:00:00+00:00",
         current_followers: 1428,
         token_days_left: 8,
         token_expiry_warning: true,
         bot_username: "",
         reels: [
           {
-            id: 109, day: "2026-11-29", date_display: "29/11/2026", slot: "15:00", reel_num: 3, reel_label: "#03",
+            id: 109, day: "2026-12-04", date_display: "04/12/2026", slot: "15:00", reel_num: 3, reel_label: "#03",
             line1: "🗿 Khamoshi ko kamzori mat samajhna,", line2: "waqt aane par jawab sabko milta hai.",
-            status: "done", posted_at: "2026-11-29T09:32:00+00:00", followers_before: 1428,
+            status: "done", posted_at: "2026-12-04T09:32:00+00:00", followers_before: 1428,
             badge: "ORIG", topic: "Silent Overthinkers", mood: "dark",
             reel_format: "standard", metrics_24h: { views: 14850, likes: 1120, comments: 64, shares: 188, saved: 340, reach: 13200, avg_watch_time_ms: 1250, follower_increase: 32 },
             metrics_7d: { views: 41200, likes: 3210, comments: 162, shares: 540, saved: 910, reach: 36900, avg_watch_time_ms: 980, follower_increase: 92 },
@@ -1406,21 +1412,21 @@
             evergreen_reposted_at: null
           },
           {
-            id: 108, day: "2026-11-29", date_display: "29/11/2026", slot: "10:30", reel_num: 2, reel_label: "#02",
+            id: 108, day: "2026-12-04", date_display: "04/12/2026", slot: "10:30", reel_num: 2, reel_label: "#02",
             line1: "🚩 Jahan izzat na mile,", line2: "wahan rukna bewakoofi hai.",
-            status: "done", posted_at: "2026-11-29T05:02:00+00:00", followers_before: 1413,
+            status: "done", posted_at: "2026-12-04T05:02:00+00:00", followers_before: 1413,
             badge: "REMIX", topic: "Motivation", mood: "motivation",
             reel_format: "split", metrics_24h: { views: 6420, likes: 418, comments: 29, shares: 54, saved: 112, reach: 5890, avg_watch_time_ms: 890, follower_increase: 15 },
             metrics_7d: { views: 18600, likes: 1450, comments: 78, shares: 260, saved: 430, reach: 17200, avg_watch_time_ms: 720, follower_increase: 45 },
             metrics_30d: { views: 52400, likes: 4100, comments: 185, shares: 890, saved: 1520, reach: 46800, avg_watch_time_ms: 610, follower_increase: 140 },
             error: null,
             source_reel_id: 103,
-            evergreen_reposted_at: "2026-11-28T09:00:00+00:00"
+            evergreen_reposted_at: "2026-12-03T09:00:00+00:00"
           },
           {
-            id: 107, day: "2026-11-29", date_display: "29/11/2026", slot: "07:30", reel_num: 1, reel_label: "#01",
+            id: 107, day: "2026-12-03", date_display: "03/12/2026", slot: "07:30", reel_num: 1, reel_label: "#01",
             line1: "🗿 Log tumhari kadar tab karenge,", line2: "jab tum khud ki karoge.",
-            status: "done", posted_at: "2026-11-29T02:01:00+00:00", followers_before: 1381,
+            status: "done", posted_at: "2026-12-03T02:01:00+00:00", followers_before: 1381,
             badge: "60D", topic: "Boundaries", mood: "dark",
             reel_format: "list3", metrics_24h: { views: 14850, likes: 1120, comments: 64, shares: 188, saved: 340, reach: 13200, avg_watch_time_ms: 1520, follower_increase: 32 },
             metrics_7d: { views: 41200, likes: 3210, comments: 162, shares: 540, saved: 910, reach: 36900, avg_watch_time_ms: 1340, follower_increase: 92 },
@@ -1446,7 +1452,7 @@
         draftStart: "",
         draftEnd: "",
         calYear: 2026,
-        calMonth: 10,
+        calMonth: 11,
         expandedIds: new Set(),
         formatKPIs: new Map(),  // format -> count
         moodKPIs: new Map(),    // mood -> count
@@ -1454,6 +1460,7 @@
         lastRefresh: 0,
         autoRefreshInterval: null,
         visibilityBound: false,
+        needsScrollToPosted: true,
       };
 
       // Telegram WebApp SDK Safe Handle
@@ -1489,7 +1496,19 @@
 
       function clampDate(iso) {
         if (!iso) return "";
-        return iso > MAX_DATE ? MAX_DATE : iso;
+        return iso < MIN_DATE ? MIN_DATE : iso;
+      }
+
+      function getTodayIso() {
+        const tz = (state.data && state.data.timezone) ? state.data.timezone : "Asia/Kolkata";
+        try {
+          const iso = new Intl.DateTimeFormat("en-CA", {
+            timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit"
+          }).format(new Date());
+          return clampDate(iso);
+        } catch (_) {
+          return clampDate(new Date().toISOString().slice(0, 10));
+        }
       }
 
       function fmtDDMMYYYY(iso) {
@@ -1773,7 +1792,7 @@
           : "";
 
         return `
-          <div class="excel-grid reel-row" data-reel-id="${r.id}">
+          <div class="excel-grid reel-row" data-reel-id="${r.id}" data-status="${escapeHtml(r.status || "pending")}">
             <div>${escapeHtml(dateText)}</div>
             <div>${escapeHtml(reelLabel)}</div>
             <div class="${vTxt === "--" ? "metric-pending" : ""}">${vTxt}</div>
@@ -1829,6 +1848,7 @@
               state.filterStart = "";
               state.filterEnd = "";
               state.filterFormat = "";
+              state.needsScrollToPosted = true;
               updateDateTriggerUI();
               renderAll();
             });
@@ -1866,10 +1886,37 @@
             });
           });
           body.innerHTML = html;
+          if (state.needsScrollToPosted && !state.filterStart) {
+            state.needsScrollToPosted = false;
+            scrollToLatestPosted();
+          }
         } else {
           // Metric sort: flat ranked Excel table across all filtered dates
           body.innerHTML = filteredReels.map((r) => renderRowHtml(r)).join("");
+          if (state.needsScrollToPosted) {
+            state.needsScrollToPosted = false;
+            const scroller = document.getElementById("sheetScroll");
+            if (scroller) scroller.scrollTop = 0;
+          }
         }
+      }
+
+      function scrollToLatestPosted() {
+        const scroller = document.getElementById("sheetScroll");
+        if (!scroller) return;
+        const firstDone = scroller.querySelector('.reel-row[data-status="done"]');
+        if (!firstDone) {
+          scroller.scrollTop = 0;
+          return;
+        }
+        const header = scroller.querySelector(".excel-header");
+        const headerH = header ? header.offsetHeight : 0;
+        let targetEl = firstDone;
+        const prev = firstDone.previousElementSibling;
+        if (prev && prev.classList.contains("date-group-row")) {
+          targetEl = prev;
+        }
+        scroller.scrollTop = Math.max(0, targetEl.offsetTop - headerH);
       }
 
       function updateDateTriggerUI() {
@@ -1931,19 +1978,24 @@
       function getAvailableDaysSet() {
         const set = new Set();
         const list = (state.data && Array.isArray(state.data.reels)) ? state.data.reels : [];
-        list.forEach((r) => { if (r.day) set.add(r.day.slice(0, 10)); });
+        list.forEach((r) => {
+          const d = (r.day || "").slice(0, 10);
+          if (d && d >= MIN_DATE) set.add(d);
+        });
         return set;
       }
 
       function renderCalendarGrid() {
         const grid = document.getElementById("calDaysGrid");
         const label = document.getElementById("calMonthLabel");
+        const prevBtn = document.getElementById("calPrevBtn");
         const nextBtn = document.getElementById("calNextBtn");
 
         label.textContent = `${MONTH_NAMES[state.calMonth]} ${state.calYear}`;
 
-        const atMaxMonth = state.calYear > MAX_YEAR || (state.calYear === MAX_YEAR && state.calMonth >= MAX_MONTH);
-        nextBtn.disabled = atMaxMonth;
+        const atMinMonth = state.calYear < MIN_YEAR || (state.calYear === MIN_YEAR && state.calMonth <= MIN_MONTH);
+        prevBtn.disabled = atMinMonth;
+        nextBtn.disabled = false;
 
         const firstDay = new Date(state.calYear, state.calMonth, 1).getDay();
         const daysInMonth = new Date(state.calYear, state.calMonth + 1, 0).getDate();
@@ -1961,7 +2013,7 @@
 
         for (let d = 1; d <= daysInMonth; d++) {
           const iso = `${state.calYear}-${String(state.calMonth + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-          const isFutureLocked = iso > MAX_DATE;
+          const isBeforeMin = iso < MIN_DATE;
           const classes = ["cal-day"];
           if (avail.has(iso)) classes.push("has-data");
           else classes.push("no-data");
@@ -1971,7 +2023,7 @@
             classes.push("in-range");
           }
 
-          html += `<button type="button" class="${classes.join(" ")}" data-cal-iso="${iso}" ${isFutureLocked ? "disabled" : ""}>${d}</button>`;
+          html += `<button type="button" class="${classes.join(" ")}" data-cal-iso="${iso}" ${isBeforeMin ? "disabled" : ""}>${d}</button>`;
         }
         grid.innerHTML = html;
       }
@@ -1983,8 +2035,8 @@
         const wrap = document.getElementById("dateInputsWrap");
         const startLbl = document.getElementById("startDateLabel");
 
-        startInput.max = MAX_DATE;
-        endInput.max = MAX_DATE;
+        startInput.min = MIN_DATE;
+        endInput.min = MIN_DATE;
         startInput.value = clampDate(state.draftStart);
         endInput.value = clampDate(state.draftEnd);
 
@@ -1997,12 +2049,6 @@
         renderCalendarGrid();
       }
 
-      function getLatestAvailableDay() {
-        const days = Array.from(getAvailableDaysSet()).filter((d) => d <= MAX_DATE).sort();
-        if (days.length) return days[days.length - 1];
-        return clampDate(new Date().toISOString().slice(0, 10));
-      }
-
       function openDateModal(prefillDay) {
         haptic("select");
         state.draftMode = state.dateMode;
@@ -2010,10 +2056,10 @@
         state.draftEnd = clampDate(prefillDay ? "" : state.filterEnd);
         if (prefillDay) state.draftMode = "single";
 
-        const ref = state.draftStart || getLatestAvailableDay();
+        const ref = state.draftStart || getTodayIso();
         const [ry, rm] = ref.split("-").map(Number);
-        state.calYear = Math.min(ry || 2026, MAX_YEAR);
-        state.calMonth = (state.calYear === MAX_YEAR) ? Math.min((rm || 11) - 1, MAX_MONTH) : ((rm || 11) - 1);
+        state.calYear = Math.max(ry || 2026, MIN_YEAR);
+        state.calMonth = (state.calYear === MIN_YEAR) ? Math.max((rm || 12) - 1, MIN_MONTH) : ((rm || 12) - 1);
 
         syncModalInputs();
         const modal = document.getElementById("dateModal");
@@ -2069,6 +2115,7 @@
           btn.addEventListener("click", () => {
             haptic("select");
             state.sortBy = btn.dataset.sort;
+            state.needsScrollToPosted = true;
             document.querySelectorAll(".sort-pill").forEach((b) => {
               b.classList.toggle("active", b.dataset.sort === state.sortBy);
             });
@@ -2145,10 +2192,10 @@
 
         document.getElementById("startDateInput").addEventListener("change", (e) => {
           const val = e.target.value;
-          if (val && val > MAX_DATE) {
-            e.target.value = MAX_DATE;
-            state.draftStart = MAX_DATE;
-            showToast("Max selectable date is 28/12/2026");
+          if (val && val < MIN_DATE) {
+            e.target.value = MIN_DATE;
+            state.draftStart = MIN_DATE;
+            showToast("Minimum selectable date is 01/12/2026");
           } else {
             state.draftStart = val;
           }
@@ -2157,10 +2204,10 @@
 
         document.getElementById("endDateInput").addEventListener("change", (e) => {
           const val = e.target.value;
-          if (val && val > MAX_DATE) {
-            e.target.value = MAX_DATE;
-            state.draftEnd = MAX_DATE;
-            showToast("Max selectable date is 28/12/2026");
+          if (val && val < MIN_DATE) {
+            e.target.value = MIN_DATE;
+            state.draftEnd = MIN_DATE;
+            showToast("Minimum selectable date is 01/12/2026");
           } else {
             state.draftEnd = val;
           }
@@ -2168,13 +2215,13 @@
         });
 
         document.getElementById("calPrevBtn").addEventListener("click", () => {
+          if (state.calYear < MIN_YEAR || (state.calYear === MIN_YEAR && state.calMonth <= MIN_MONTH)) return;
           state.calMonth -= 1;
           if (state.calMonth < 0) { state.calMonth = 11; state.calYear -= 1; }
           renderCalendarGrid();
         });
 
         document.getElementById("calNextBtn").addEventListener("click", () => {
-          if (state.calYear > MAX_YEAR || (state.calYear === MAX_YEAR && state.calMonth >= MAX_MONTH)) return;
           state.calMonth += 1;
           if (state.calMonth > 11) { state.calMonth = 0; state.calYear += 1; }
           renderCalendarGrid();
@@ -2184,7 +2231,7 @@
           const btn = e.target.closest(".cal-day");
           if (!btn || btn.disabled) return;
           const iso = btn.dataset.calIso;
-          if (!iso || iso > MAX_DATE) return;
+          if (!iso || iso < MIN_DATE) return;
           haptic("select");
 
           if (state.draftMode === "single") {
@@ -2203,18 +2250,21 @@
 
         // Presets
         document.getElementById("presetTodayBtn").addEventListener("click", () => {
-          const latest = getLatestAvailableDay();
+          const todayIso = getTodayIso();
+          const [ty, tm] = todayIso.split("-").map(Number);
+          state.calYear = ty || 2026;
+          state.calMonth = (tm || 12) - 1;
           state.draftMode = "single";
-          state.draftStart = clampDate(latest);
+          state.draftStart = todayIso;
           state.draftEnd = "";
           syncModalInputs();
         });
 
         document.getElementById("preset7dBtn").addEventListener("click", () => {
-          const endIso = clampDate(getLatestAvailableDay());
+          const endIso = getTodayIso();
           const endDt = new Date(endIso + "T00:00:00Z");
           endDt.setUTCDate(endDt.getUTCDate() - 6);
-          const startIso = endDt.toISOString().slice(0, 10);
+          const startIso = clampDate(endDt.toISOString().slice(0, 10));
           state.draftMode = "range";
           state.draftStart = startIso;
           state.draftEnd = endIso;
@@ -2232,6 +2282,7 @@
           state.dateMode = state.draftMode;
           state.filterStart = clampDate(state.draftStart);
           state.filterEnd = state.draftMode === "range" ? clampDate(state.draftEnd) : "";
+          state.needsScrollToPosted = !state.filterStart;
           closeDateModal();
           renderAll();
         });
@@ -2354,7 +2405,7 @@
         const all = (state.data && Array.isArray(state.data.reels)) ? state.data.reels : [];
         let list = all.filter((r) => {
           const day = (r.day || "").slice(0, 10);
-          if (!day) return false;
+          if (!day || day < MIN_DATE) return false;
           if (state.filterFormat && (r.reel_format || "standard") !== state.filterFormat) {
             return false;
           }
@@ -2379,7 +2430,10 @@
         if (state.sortBy === "latest") {
           list.sort((a, b) => {
             if (a.day !== b.day) return a.day < b.day ? 1 : -1;
-            return (a.reel_num || 0) - (b.reel_num || 0);
+            const sa = a.slot || "";
+            const sb = b.slot || "";
+            if (sa !== sb) return sa < sb ? 1 : -1;
+            return (b.reel_num || 0) - (a.reel_num || 0);
           });
         } else if (state.sortBy === "views_desc") {
           list.sort((a, b) => {
