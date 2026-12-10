@@ -65,7 +65,7 @@ class TestPhase5CommandCenterAndMonetization(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(ROOT, fname)), f"Missing {fname}")
         with open(os.path.join(ROOT, "index.html"), "r", encoding="utf-8") as f:
             html = f.read()
-        for anchor in ("tabQueue", "tabBrain", "searchQuotesInput", "exportCsvBtn", "cmdPublishNextBtn"):
+        for anchor in ("tabQueue", "tabBrain", "searchQuotesInput", "exportCsvBtn", "cmdPublishNextBtn", "getKPIReels"):
             self.assertIn(anchor, html)
 
 

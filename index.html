@@ -1988,6 +1988,28 @@
         el.innerHTML = `<polyline fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${pts}"/>`;
       }
 
+      function getKPIReels(dateFiltered) {
+        if (state.filterStart) return dateFiltered;
+        const refParsed = (state.data && state.data.generated_at) ? Date.parse(state.data.generated_at) : NaN;
+        const refMs = Number.isNaN(refParsed) ? Date.now() : refParsed;
+        if (state.windowKey === "24h") {
+          const cutoff24Ms = refMs - 24 * 3600 * 1000;
+          const locked24h = dateFiltered.filter((r) => {
+            if (r.status !== "done") return false;
+            const m = r.metrics_24h || {};
+            if (m.is_live_preview) return false;
+            const ts = Date.parse(m.tracked_at || "");
+            return !Number.isNaN(ts) && ts >= cutoff24Ms;
+          });
+          if (locked24h.length > 0) return locked24h;
+          const doneDays = dateFiltered.filter((r) => r.status === "done" && r.day).map((r) => r.day).sort();
+          const latestDay = doneDays.length ? doneDays[doneDays.length - 1] : "";
+          return latestDay ? dateFiltered.filter((r) => r.status === "done" && r.day === latestDay) : [];
+        }
+        const cutoff7Iso = new Date(refMs - 7 * 86400 * 1000).toISOString().slice(0, 10);
+        return dateFiltered.filter((r) => (r.day || "") >= cutoff7Iso);
+      }
+
       function renderKPIs(filteredReels) {
         let views = 0, likes = 0, comments = 0, followers = 0;
         let hasViews = false, hasLikes = false, hasComments = false, hasFollowers = false;
@@ -2002,7 +2024,8 @@
           if (m.reel_follows !== null && m.reel_follows !== undefined) fSer.push(m.reel_follows);
         });
 
-        filteredReels.forEach((r) => {
+        const kpiReels = getKPIReels(filteredReels);
+        kpiReels.forEach((r) => {
           const m = getMetricObj(r);
           if (m.views !== null && m.views !== undefined) { views += Number(m.views); hasViews = true; }
           if (m.likes !== null && m.likes !== undefined) { likes += Number(m.likes); hasLikes = true; }
@@ -2012,9 +2035,12 @@
           }
         });
 
-        document.getElementById("kpiWindowTag1").textContent = state.windowKey;
-        document.getElementById("kpiWindowTag2").textContent = state.windowKey;
-        document.getElementById("kpiWindowTag3").textContent = state.windowKey;
+        const winTag = state.filterStart
+          ? `${state.windowKey} • filtered`
+          : (state.windowKey === "24h" ? `Last 24h (${kpiReels.length})` : `Last 7d`);
+        document.getElementById("kpiWindowTag1").textContent = winTag;
+        document.getElementById("kpiWindowTag2").textContent = winTag;
+        document.getElementById("kpiWindowTag3").textContent = winTag;
 
         const curF = state.data && state.data.current_followers;
         document.getElementById("kpiFollowersNow").textContent =
