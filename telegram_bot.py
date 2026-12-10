@@ -184,6 +184,12 @@ def poll_telegram_commands(cfg, db, dry=False):
             msg_chat = str(msg.get("chat", {}).get("id", ""))
             if msg_chat not in authorized:
                 continue
+            if msg.get("web_app_data"):
+                _handle_webapp_data(cfg, db, msg["web_app_data"], msg_chat, tz)
+                continue
+            if msg.get("voice"):
+                _handle_voice_note(cfg, db, msg["voice"], msg_chat, tz)
+                continue
             _handle_command(cfg, db, msg, msg_chat, tz)
         if not loop_pages or len(results) < 100:
             break
@@ -306,6 +312,13 @@ def _dispatch(cfg, db, cmd, arg, chat, tz):
     if cmd == "/remix":
         msg = _cmd_remix(cfg, db, arg, _main)
         return msg, msg
+    if cmd == "/boost":
+        mood_val = arg.strip().lower()
+        if mood_val not in ("dark", "motivation", "sad", "peace", "heartbreak", "clear"):
+            return "Usage: /boost <dark|motivation|sad|peace|heartbreak|clear>", "invalid boost"
+        kv_set(db, "manual_mood_boost", "" if mood_val == "clear" else mood_val)
+        res = "Mood boost cleared." if mood_val == "clear" else f"⚡ Mood boost active: '{mood_val}' (+weight for 7 days)!"
+        return res, res
     if cmd == "/start" and arg.startswith("remix_"):
         raw_id = arg.replace("remix_", "").strip()
         msg = _cmd_remix(cfg, db, raw_id, _main) if raw_id.isdigit() else "Usage: /start remix_<reel_id>"
@@ -313,6 +326,84 @@ def _dispatch(cfg, db, cmd, arg, chat, tz):
     msg = ("Known commands: /menu /pause /resume /postnow /status /settoken "
            "/skip <id> /delete <id> /addquote line1 | line2 | caption /preview [id] /remix [id|top]")
     return msg, msg
+
+
+def _handle_webapp_data(cfg, db, wad, chat, tz):
+    """Handle Telegram Mini App WebApp.sendData commands (#0901)."""
+    import json
+    try:
+        data = json.loads(wad.get("data") or "{}")
+    except Exception:
+        return
+    act = (data.get("action") or "").strip().lower()
+    rid = str(data.get("reel_id") or "")
+    if act == "publish_next":
+        msg, _ = _dispatch(cfg, db, "/postnow", "", chat, tz)
+    elif act == "toggle_pause":
+        paused = _db.kv_get(db, "paused", "0") == "1"
+        msg, _ = _dispatch(cfg, db, "/resume" if paused else "/pause", "", chat, tz)
+    elif act == "skip_reel" and rid.isdigit():
+        msg, _ = _dispatch(cfg, db, "/skip", rid, chat, tz)
+    elif act == "remix_reel" and rid.isdigit():
+        msg, _ = _dispatch(cfg, db, "/remix", rid, chat, tz)
+    elif act == "boost_mood":
+        msg, _ = _dispatch(cfg, db, "/boost", str(data.get("mood") or "dark"), chat, tz)
+    else:
+        msg = f"Unknown Mini App action: {act}"
+    if msg:
+        notify(cfg, msg, chat_id=chat)
+    _db.record_command(db, chat, f"webapp:{act}", (msg or "")[:200])
+
+
+def _handle_voice_note(cfg, db, voice, chat, tz):
+    """Transcribe voice note into polished 2-line quote & schedule draft (#0912)."""
+    import json
+    tok = (cfg.get("telegram_bot_token") or "").strip()
+    gkey = (cfg.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY") or "").strip()
+    fid = voice.get("file_id")
+    if not (tok and gkey and fid):
+        notify(cfg, "Voice-to-Reel ke liye GEMINI_API_KEY aur Telegram file_id zaroori hai.", chat_id=chat)
+        return
+    try:
+        gf = requests.get(f"https://api.telegram.org/bot{tok}/getFile", params={"file_id": fid}, timeout=15).json()
+        fpath = (gf.get("result") or {}).get("file_path")
+        if not fpath:
+            notify(cfg, "Voice file Telegram se download nahi ho saki.", chat_id=chat)
+            return
+        audio_bytes = requests.get(f"https://api.telegram.org/file/bot{tok}/{fpath}", timeout=30).content
+        from google import genai
+        from google.genai import types
+        import make_reels_1 as mr
+        client = genai.Client(api_key=gkey)
+        prompt = (
+            "Listen to this Hindi/Hinglish/English voice note and turn the core thought into ONE viral "
+            "Instagram quote for @lensbysatendra. Output ONLY JSON with fields: "
+            "line1 (3-8 words), line2 (3-8 words), caption (2-4 lines + 4 hashtags), mood (dark|motivation|sad|peace|heartbreak). "
+            "Roman script only (no Devanagari)."
+        )
+        part = types.Part.from_bytes(data=audio_bytes, mime_type="audio/ogg")
+        item = None
+        for model in mr.get_text_models(client):
+            try:
+                resp = client.models.generate_content(
+                    model=model,
+                    contents=[prompt, part],
+                    config={"response_mime_type": "application/json"},
+                )
+                cand = json.loads(resp.text)
+                item = cand[0] if isinstance(cand, list) else cand
+                if item and item.get("line1") and item.get("line2"):
+                    break
+            except Exception:
+                continue
+        if not item:
+            notify(cfg, "Voice note se quote parse nahi ho paya, dubara bhejein.", chat_id=chat)
+            return
+        res_msg = _cmd_addquote(cfg, db, f"{item['line1']} | {item['line2']} | {item.get('caption', '')}", tz)
+        notify(cfg, f"🎙️ Voice-to-Reel Queued!\n{res_msg}", chat_id=chat, attach_btn=True)
+        _db.record_command(db, chat, "voice_note", f"{item['line1']} / {item['line2']}"[:200])
+    except Exception as e:
+        notify(cfg, f"Voice-to-Reel error: {str(e)[:180]}", chat_id=chat)
 
 
 def _send_menu(cfg, chat):

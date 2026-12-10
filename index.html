@@ -311,6 +311,93 @@
       line-height: 1.35;
     }
 
+    /* Phase 5 Command Center Tabs, Search, Sparklines & Action Bar (#0901-#0911) */
+    .cmd-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .cmd-tab {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      border-radius: 10px;
+      padding: 8px 6px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .cmd-tab.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-text);
+    }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+    .search-export-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .search-input {
+      flex: 1;
+      min-width: 160px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+    }
+    .kpi-spark {
+      display: block;
+      width: 100%;
+      height: 22px;
+      margin-top: 4px;
+    }
+    .panel-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .queue-item {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      border-radius: 10px;
+      padding: 10px;
+      margin-bottom: 8px;
+    }
+    .cmd-bar {
+      position: sticky;
+      bottom: 8px;
+      z-index: 25;
+      margin-top: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 8px;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.25);
+    }
+    .cmd-bar-btn {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      border-radius: 9px;
+      padding: 8px 4px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .cmd-bar-btn.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+
     .refreshing-indicator {
       display: inline-flex;
       align-items: center;
@@ -1270,23 +1357,36 @@
 
     <div id="insightsAlert" class="insights-alert" role="alert"></div>
 
+    <!-- Command Center Navigation Tabs (#0902, #0907) -->
+    <nav class="cmd-tabs" role="tablist" aria-label="Dashboard Sections">
+      <button class="cmd-tab active" data-tab="analytics" type="button">📊 Analytics</button>
+      <button class="cmd-tab" data-tab="queue" type="button">📅 Queue</button>
+      <button class="cmd-tab" data-tab="brain" type="button">🧠 AI Brain</button>
+    </nav>
+
+    <div id="tabAnalytics" class="tab-pane active">
+
     <!-- KPI Summary Strip -->
     <section class="kpi-grid" aria-label="Summary Metrics">
       <div class="kpi-card">
         <div class="kpi-label"><span>Views</span><span id="kpiWindowTag1">24h</span></div>
         <div class="kpi-value" id="kpiViews">--</div>
+        <svg class="kpi-spark" id="sparkViews" viewBox="0 0 100 22" preserveAspectRatio="none"></svg>
       </div>
       <div class="kpi-card">
         <div class="kpi-label"><span>Likes</span><span id="kpiWindowTag2">24h</span></div>
         <div class="kpi-value" id="kpiLikes">--</div>
+        <svg class="kpi-spark" id="sparkLikes" viewBox="0 0 100 22" preserveAspectRatio="none"></svg>
       </div>
       <div class="kpi-card">
         <div class="kpi-label"><span>Comments</span><span id="kpiWindowTag3">24h</span></div>
         <div class="kpi-value" id="kpiComments">--</div>
+        <svg class="kpi-spark" id="sparkComments" viewBox="0 0 100 22" preserveAspectRatio="none"></svg>
       </div>
       <div class="kpi-card">
         <div class="kpi-label"><span>Followers Gain</span><span id="kpiFollowersNow"></span></div>
         <div class="kpi-value positive" id="kpiFollowers">--</div>
+        <svg class="kpi-spark" id="sparkFollowers" viewBox="0 0 100 22" preserveAspectRatio="none"></svg>
       </div>
     </section>
 
@@ -1333,6 +1433,12 @@
         <button class="sort-pill" data-sort="followers_desc" type="button">Highest Followers Gained</button>
       </div>
 
+      <!-- Instant Search & CSV Export (#0910, #0911) -->
+      <div class="search-export-row">
+        <input id="searchQuotesInput" class="search-input" type="search" placeholder="Search quote, topic, mood, or template..." aria-label="Search reels" />
+        <button id="exportCsvBtn" class="quick-link" type="button" style="margin:0;">📥 Export CSV</button>
+      </div>
+
       <!-- Format Comparison & Template Gallery (#0935) -->
       <div class="template-toggle-bar">
         <span style="font-size:11.5px;font-weight:600;color:var(--text-muted);">Templates &amp; Avg Performance</span>
@@ -1370,6 +1476,8 @@
         <button id="quickGithubBtn" class="quick-link" type="button">GitHub</button>
         <button id="quickTopicsBtn" class="quick-link" type="button">Topics</button>
         <button id="quickCalendarBtn" class="quick-link" type="button">Calendar</button>
+        <a class="quick-link" href="media-kit.html" style="text-decoration:none;">💼 Media Kit</a>
+        <a class="quick-link" href="links.html" style="text-decoration:none;">🔗 Links Hub</a>
       </div>
     </section>
 
@@ -1395,6 +1503,30 @@
         <div id="tableBody"></div>
       </div>
     </section>
+    </div><!-- /#tabAnalytics -->
+
+    <!-- Upcoming Queue Tab (#0902) -->
+    <section id="tabQueue" class="tab-pane panel-card" aria-label="Upcoming Queue">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 style="font-size:14px;">📅 Upcoming Scheduled Queue</h3>
+        <span id="queueCountPill" style="font-size:11px;color:var(--text-muted);">0 pending</span>
+      </div>
+      <div id="upcomingQueueBody" style="font-size:12px;color:var(--text-muted);">Loading queue...</div>
+    </section>
+
+    <!-- AI Brain Tab (#0907) -->
+    <section id="tabBrain" class="tab-pane panel-card" aria-label="AI Brain Telemetry">
+      <h3 style="font-size:14px;margin-bottom:10px;">🧠 AI Brain &amp; Omnichannel Telemetry</h3>
+      <div id="aiBrainBody" style="font-size:12px;color:var(--text-muted);">Loading AI intelligence...</div>
+    </section>
+
+    <!-- Floating Bottom Command Bar (#0901) -->
+    <footer class="cmd-bar" aria-label="One-Tap Command Bar">
+      <button id="cmdPublishNextBtn" class="cmd-bar-btn primary" type="button">⚡ Post Next</button>
+      <button id="cmdTogglePauseBtn" class="cmd-bar-btn" type="button">⏸️ Pause/Resume</button>
+      <button id="cmdSyncBtn" class="cmd-bar-btn" type="button">🔄 Sync Now</button>
+      <a class="cmd-bar-btn" href="media-kit.html" style="text-align:center;text-decoration:none;line-height:1.2;">💼 Media Kit</a>
+    </footer>
   </div>
 
   <!-- Interactive Calendar / Date Filter Modal (lower limit 01/12/2026) -->
@@ -1568,6 +1700,8 @@
         windowKey: "24h",
         sortBy: "latest",
         filterFormat: "",
+        searchQuery: "",
+        activeTab: "analytics",
         dateMode: "single",
         filterStart: "",
         filterEnd: "",
@@ -1839,9 +1973,34 @@
       // ================================================================
       // Render KPIs + Excel-Style Table
       // ================================================================
+      function renderSparkline(svgId, series, color) {
+        const el = document.getElementById(svgId);
+        if (!el) return;
+        const vals = (series || []).filter((n) => n !== null && n !== undefined && !Number.isNaN(Number(n))).map(Number);
+        if (vals.length < 2) { el.innerHTML = ""; return; }
+        const min = Math.min(...vals), max = Math.max(...vals);
+        const span = Math.max(1, max - min);
+        const pts = vals.map((v, i) => {
+          const x = Math.round((i / (vals.length - 1)) * 96 + 2);
+          const y = Math.round(19 - ((v - min) / span) * 16);
+          return `${x},${y}`;
+        }).join(" ");
+        el.innerHTML = `<polyline fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${pts}"/>`;
+      }
+
       function renderKPIs(filteredReels) {
         let views = 0, likes = 0, comments = 0, followers = 0;
         let hasViews = false, hasLikes = false, hasComments = false, hasFollowers = false;
+        const vSer = [], lSer = [], cSer = [], fSer = [];
+
+        const doneChrono = [...filteredReels].filter(r => r.status === "done").reverse();
+        doneChrono.slice(-14).forEach((r) => {
+          const m = getMetricObj(r);
+          if (m.views !== null && m.views !== undefined) vSer.push(m.views);
+          if (m.likes !== null && m.likes !== undefined) lSer.push(m.likes);
+          if (m.comments !== null && m.comments !== undefined) cSer.push(m.comments);
+          if (m.reel_follows !== null && m.reel_follows !== undefined) fSer.push(m.reel_follows);
+        });
 
         filteredReels.forEach((r) => {
           const m = getMetricObj(r);
@@ -1864,6 +2023,11 @@
         document.getElementById("kpiViews").textContent = hasViews ? fmtNum(views) : "--";
         document.getElementById("kpiLikes").textContent = hasLikes ? fmtNum(likes) : "--";
         document.getElementById("kpiComments").textContent = hasComments ? fmtNum(comments) : "--";
+
+        renderSparkline("sparkViews", vSer, "var(--accent)");
+        renderSparkline("sparkLikes", lSer, "#f59e0b");
+        renderSparkline("sparkComments", cSer, "#60a5fa");
+        renderSparkline("sparkFollowers", fSer, "var(--green)");
 
         const fEl = document.getElementById("kpiFollowers");
         if (!hasFollowers) {
@@ -1926,6 +2090,10 @@
         const watchTxt = (m.avg_watch_time_ms !== null && m.avg_watch_time_ms !== undefined)
           ? `${m.avg_watch_time_ms}ms` : "--";
         const wcTxt = r.word_count ? `${r.word_count}w` : "--";
+        const sharePct = r.share_rate !== null && r.share_rate !== undefined ? `${r.share_rate}%` : "--";
+        const savePct = r.save_rate !== null && r.save_rate !== undefined ? `${r.save_rate}%` : "--";
+        const compPct = r.completion_pct !== null && r.completion_pct !== undefined ? `${r.completion_pct}%` : "--";
+        const dnaTxt = r.template_dna || r.reel_format || "obsidian_minimal";
         const errPill = r.error
           ? `<span class="detail-pill" style="background:var(--red-soft);color:var(--red);border-color:rgba(239,68,68,0.35);">Error: <strong>${escapeHtml(r.error)}</strong></span>`
           : "";
@@ -1954,6 +2122,10 @@
               <span class="detail-pill">Saved: <strong>${fmtNum(m.saved)}</strong></span>
               <span class="detail-pill">Reel Follows: <strong>${reelFollows !== null && reelFollows !== undefined ? `+${reelFollows}` : "--"}</strong>${fpvVal !== null && fpvVal !== undefined ? ` (${fpvVal}/1k)` : ""}</span>
               <span class="detail-pill">Account Net Delta: <strong>${netDelta !== null && netDelta !== undefined ? (netDelta >= 0 ? `+${netDelta}` : netDelta) : "--"}</strong> (${fBefore} → ${fAfter})</span>
+              <span class="detail-pill">Share Rate: <strong>${sharePct}</strong></span>
+              <span class="detail-pill">Save Rate: <strong>${savePct}</strong></span>
+              <span class="detail-pill">Retention: <strong>${compPct}</strong></span>
+              <span class="detail-pill">DNA: <strong>${escapeHtml(dnaTxt)}</strong></span>
               <span class="detail-pill">Words: <strong>${wcTxt}</strong></span>
               ${errPill}
             </div>
@@ -2166,6 +2338,96 @@
         }
       }
 
+      function sendBotAction(payload, fallbackCmd) {
+        try {
+          if (tg && typeof tg.sendData === "function") {
+            tg.sendData(JSON.stringify(payload));
+            showToast(`⚡ Sent ${payload.action} to bot!`);
+            return;
+          }
+        } catch (_) {}
+        try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(fallbackCmd).catch(() => {}); } catch (_) {}
+        showToast(`📋 Copied "${fallbackCmd}" — paste in bot chat!`);
+      }
+
+      function renderUpcomingQueue() {
+        const body = document.getElementById("upcomingQueueBody");
+        const pill = document.getElementById("queueCountPill");
+        if (!body || !pill) return;
+        const list = (state.data && Array.isArray(state.data.upcoming_queue))
+          ? state.data.upcoming_queue
+          : ((state.data && Array.isArray(state.data.reels)) ? state.data.reels.filter(r => r.status === "pending").slice(0, 28) : []);
+        pill.textContent = `${list.length} pending`;
+        if (!list.length) {
+          body.innerHTML = "<p>Abhi koi pending reel queue me nahi hai.</p>";
+          return;
+        }
+        body.innerHTML = list.map((q) => `
+          <div class="queue-item">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--text-muted);margin-bottom:4px;">
+              <strong>#${q.id} • ${escapeHtml(q.date_display || q.day)} ${escapeHtml(q.slot || "")}</strong>
+              <span>${escapeHtml(q.mood || "dark")} • ${escapeHtml(q.template_dna || q.reel_format || "standard")}</span>
+            </div>
+            <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:6px;">${escapeHtml(q.line1)}<br/>${escapeHtml(q.line2)}</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="quick-link q-action" data-action="skip_reel" data-id="${q.id}" type="button">⏭️ Skip</button>
+              <button class="quick-link q-action" data-action="remix_reel" data-id="${q.id}" type="button">♻️ Remix</button>
+            </div>
+          </div>
+        `).join("");
+      }
+
+      function renderAIBrain() {
+        const body = document.getElementById("aiBrainBody");
+        if (!body) return;
+        const brain = (state.data && state.data.ai_brain_summary) || {};
+        const omni = (state.data && state.data.omnichannel_summary) || {};
+        const arms = Array.isArray(brain.top_arms) ? brain.top_arms : [];
+        const pwords = Array.isArray(brain.power_words) ? brain.power_words : [];
+        const fans = Array.isArray(brain.superfans) ? brain.superfans : [];
+        const autopsy = brain.autopsy || {};
+
+        let html = `<div class="queue-item"><strong>🌐 Omnichannel Total Views:</strong> ${fmtNum(omni.total_cross_platform_views ?? 0)}</div>`;
+        html += `<div class="queue-item"><strong>🎯 Top Contextual Bandit Arms:</strong><br/>` +
+          (arms.length ? arms.slice(0, 5).map(a => `${escapeHtml(a.arm_key)} — Win ${Math.round((a.win_rate || 0) * 100)}% (${a.pulls} pulls)`).join("<br/>") : "Collecting 24h/7d rewards...") +
+          `</div>`;
+        html += `<div class="queue-item"><strong>🔥 Top Power Words:</strong><br/>` +
+          (pwords.length ? pwords.slice(0, 8).map(w => `<code>${escapeHtml(w.word)}</code> (+${w.avg_lift})`).join(" • ") : "Need >= 5 scored reels") +
+          `</div>`;
+        if (Array.isArray(autopsy.dos) && autopsy.dos.length) {
+          html += `<div class="queue-item"><strong>📋 Weekly Playbook DOs:</strong><br/>` + autopsy.dos.map(d => "• " + escapeHtml(d)).join("<br/>") + `</div>`;
+        }
+        if (fans.length) {
+          html += `<div class="queue-item"><strong>🏆 Top Superfans:</strong><br/>` + fans.slice(0, 5).map(f => `@${escapeHtml(f.username)} (${f.comment_count})`).join(" • ") + `</div>`;
+        }
+        body.innerHTML = html;
+      }
+
+      function exportFilteredCsv() {
+        const rows = getFilteredReels(getDateFilteredReels());
+        const headers = ["id","day","slot","status","format","template_dna","mood","topic","views","likes","comments","shares","saved","reel_follows","fpv","share_rate","completion_pct","line1","line2"];
+        const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+        const lines = [headers.join(",")];
+        rows.forEach((r) => {
+          const m = getMetricObj(r);
+          lines.push([
+            r.id, r.day, r.slot, r.status, r.reel_format, r.template_dna, r.mood, r.topic,
+            m.views, m.likes, m.comments, m.shares, m.saved, r.reel_follows, r.fpv, r.share_rate, r.completion_pct,
+            r.line1, r.line2,
+          ].map(esc).join(","));
+        });
+        const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `lensbysatendra_analytics_${getTodayIso()}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast(`📥 Exported ${rows.length} reels CSV`);
+      }
+
       function renderAll() {
         if (state.data && state.data.account) {
           document.getElementById("accountName").textContent = state.data.account;
@@ -2200,7 +2462,13 @@
         renderHeatmap(dateFiltered);
         const filtered = getFilteredReels(dateFiltered);
         renderTable(filtered);
+        renderUpcomingQueue();
+        renderAIBrain();
         updateDateTriggerUI();
+        const pauseBtn = document.getElementById("cmdTogglePauseBtn");
+        if (pauseBtn && state.data) {
+          pauseBtn.textContent = state.data.paused ? "▶️ Resume" : "⏸️ Pause";
+        }
       }
 
       // ================================================================
@@ -2647,6 +2915,49 @@
         document.getElementById("quickTopicsBtn").addEventListener("click", openTopicSettings);
         document.getElementById("quickCalendarBtn").addEventListener("click", () => openDateModal());
 
+        // Phase 5 Tabs, Search, CSV Export & One-Tap Command Bar (#0901, #0902, #0907, #0910, #0911)
+        document.querySelectorAll(".cmd-tab").forEach((tab) => {
+          tab.addEventListener("click", () => {
+            haptic("select");
+            state.activeTab = tab.dataset.tab;
+            document.querySelectorAll(".cmd-tab").forEach((t) => t.classList.toggle("active", t === tab));
+            document.getElementById("tabAnalytics").classList.toggle("active", state.activeTab === "analytics");
+            document.getElementById("tabQueue").classList.toggle("active", state.activeTab === "queue");
+            document.getElementById("tabBrain").classList.toggle("active", state.activeTab === "brain");
+          });
+        });
+
+        let searchTimer = null;
+        document.getElementById("searchQuotesInput").addEventListener("input", (e) => {
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(() => {
+            state.searchQuery = (e.target.value || "").trim().toLowerCase();
+            renderAll();
+          }, 120);
+        });
+        document.getElementById("exportCsvBtn").addEventListener("click", exportFilteredCsv);
+
+        document.getElementById("upcomingQueueBody").addEventListener("click", (e) => {
+          const btn = e.target.closest(".q-action");
+          if (!btn) return;
+          const act = btn.dataset.action;
+          const rid = btn.dataset.id;
+          const cmd = act === "skip_reel" ? `/skip ${rid}` : `/remix ${rid}`;
+          sendBotAction({ action: act, reel_id: rid }, cmd);
+        });
+
+        document.getElementById("cmdPublishNextBtn").addEventListener("click", () => {
+          sendBotAction({ action: "publish_next" }, "/postnow");
+        });
+        document.getElementById("cmdTogglePauseBtn").addEventListener("click", () => {
+          const cmd = (state.data && state.data.paused) ? "/resume" : "/pause";
+          sendBotAction({ action: "toggle_pause" }, cmd);
+        });
+        document.getElementById("cmdSyncBtn").addEventListener("click", () => {
+          haptic("impact");
+          loadAnalyticsData(true);
+        });
+
         // Auto-refresh polling (#162)
         function startAutoRefresh() {
           if (state.autoRefreshInterval) {
@@ -2703,6 +3014,10 @@
         let list = base.filter((r) => {
           if (state.filterFormat && (r.reel_format || "standard") !== state.filterFormat) {
             return false;
+          }
+          if (state.searchQuery) {
+            const hay = `${r.line1 || ""} ${r.line2 || ""} ${r.topic || ""} ${r.mood || ""} ${r.reel_format || ""} ${r.template_dna || ""}`.toLowerCase();
+            if (!hay.includes(state.searchQuery)) return false;
           }
           return true;
         });

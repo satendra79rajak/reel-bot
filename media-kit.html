@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>@lensbysatendra — Live Media Kit &amp; Brand Collaborations</title>
+  <style>
+    :root { --bg:#090b10; --card:#111622; --border:rgba(255,255,255,0.1); --text:#f3f5f8; --muted:#9aa4b2; --accent:#d61f3a; --green:#10b981; }
+    * { box-sizing:border-box; margin:0; padding:0; }
+    body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:24px 16px 48px; }
+    .wrap { max-width:860px; margin:0 auto; display:flex; flex-direction:column; gap:18px; }
+    .hero { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:24px; display:flex; align-items:center; gap:18px; flex-wrap:wrap; }
+    .avatar { width:72px; height:72px; border-radius:50%; object-fit:cover; border:2px solid var(--accent); }
+    .pill { display:inline-block; padding:4px 10px; border-radius:999px; font-size:11px; font-weight:700; background:rgba(16,185,129,0.15); color:var(--green); }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; }
+    .stat { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px; }
+    .stat-label { font-size:12px; color:var(--muted); }
+    .stat-val { font-size:26px; font-weight:800; margin-top:4px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:20px; }
+    h2 { font-size:17px; margin-bottom:12px; }
+    .tier { border:1px solid var(--border); border-radius:12px; padding:14px; margin-bottom:10px; display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+    .cta { display:inline-block; background:var(--accent); color:#fff; text-decoration:none; padding:11px 18px; border-radius:10px; font-weight:700; font-size:14px; }
+    .reel-item { padding:10px 0; border-bottom:1px solid var(--border); font-size:13px; }
+    .reel-item:last-child { border-bottom:none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <section class="hero">
+      <img src="logo.jpg" alt="@lensbysatendra" class="avatar" />
+      <div style="flex:1;min-width:220px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h1 style="font-size:24px;">@lensbysatendra</h1>
+          <span class="pill" id="liveTag">LIVE VERIFIED METRICS</span>
+        </div>
+        <p style="color:var(--muted);margin-top:6px;font-size:14px;">High-Retention Hindi/Hinglish Mindset, Stoicism &amp; Dark Cinema Reels • India (18–34 Tier-1/Tier-2)</p>
+      </div>
+      <a href="links.html" class="cta">All Channels &amp; Links</a>
+    </section>
+
+    <section class="grid">
+      <div class="stat"><div class="stat-label">Instagram Followers</div><div class="stat-val" id="mkFollowers">--</div></div>
+      <div class="stat"><div class="stat-label">Verified Reels Reach (Sample)</div><div class="stat-val" id="mkViews">--</div></div>
+      <div class="stat"><div class="stat-label">Published Catalog</div><div class="stat-val" id="mkCount">--</div></div>
+      <div class="stat"><div class="stat-label">Avg Share Rate</div><div class="stat-val" id="mkShare">--</div></div>
+    </section>
+
+    <section class="card">
+      <h2>Top Verified Reels (Live State)</h2>
+      <div id="topReelsList" style="color:var(--muted);">Loading verified reel performance...</div>
+    </section>
+
+    <section class="card">
+      <h2>Sponsorship &amp; Partnership Packages</h2>
+      <div class="tier"><div><strong>Dedicated Brand Reel + Story Tag</strong><div style="color:var(--muted);font-size:12.5px;">Full native cinema storytelling + pinned first comment CTA + link sticker</div></div><strong style="color:var(--green);">Custom Quote</strong></div>
+      <div class="tier"><div><strong>Caption + Pinned Link Spotlight</strong><div style="color:var(--muted);font-size:12.5px;">Featured product mention on peak-slot viral mindset reel</div></div><strong style="color:var(--green);">Available Weekly</strong></div>
+      <div style="margin-top:12px;"><a href="index.html" class="cta" style="background:#1f2937;">Open Live Analytics Dashboard</a></div>
+    </section>
+  </div>
+  <script>
+    (async function () {
+      const host = window.location.hostname || "";
+      let url = "https://raw.githubusercontent.com/satendra79rajak/reel-bot/state/analytics_data.json";
+      if (host.endsWith(".github.io")) {
+        const owner = host.split(".")[0];
+        const parts = window.location.pathname.split("/").filter(Boolean);
+        const repo = parts.length ? parts[0] : "reel-bot";
+        url = `https://raw.githubusercontent.com/${owner}/${repo}/state/analytics_data.json`;
+      }
+      try {
+        const res = await fetch(url + "?t=" + Date.now(), { cache: "no-store" });
+        const d = await res.json();
+        const reels = Array.isArray(d.reels) ? d.reels.filter(r => r.status === "done") : [];
+        const totalViews = reels.reduce((a, r) => a + Number((r.metrics_7d && r.metrics_7d.views) ?? (r.metrics_24h && r.metrics_24h.views) ?? 0), 0);
+        const shares = reels.filter(r => r.share_rate != null);
+        const avgShare = shares.length ? (shares.reduce((a, r) => a + Number(r.share_rate), 0) / shares.length).toFixed(2) + "%" : "High";
+        document.getElementById("mkFollowers").textContent = d.current_followers != null ? Number(d.current_followers).toLocaleString("en-IN") : "--";
+        document.getElementById("mkViews").textContent = totalViews.toLocaleString("en-IN");
+        document.getElementById("mkCount").textContent = reels.length + " Reels";
+        document.getElementById("mkShare").textContent = avgShare;
+
+        const top = [...reels].sort((a, b) => Number((b.metrics_7d?.views ?? b.metrics_24h?.views ?? 0)) - Number((a.metrics_7d?.views ?? a.metrics_24h?.views ?? 0))).slice(0, 5);
+        document.getElementById("topReelsList").innerHTML = top.map(r => {
+          const v = Number(r.metrics_7d?.views ?? r.metrics_24h?.views ?? 0).toLocaleString("en-IN");
+          return `<div class="reel-item"><strong>${r.line1 || ""} ${r.line2 || ""}</strong><div style="color:var(--muted);font-size:12px;">${r.date_display || r.day} • ${v} views • ${r.reel_format || "standard"}</div></div>`;
+        }).join("") || "No published reels yet.";
+      } catch (e) {
+        document.getElementById("liveTag").textContent = "PREVIEW MODE";
+      }
+    })();
+  </script>
+</body>
+</html>
