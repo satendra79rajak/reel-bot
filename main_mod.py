@@ -31,6 +31,7 @@ import db as db_mod
 import ig_api as ig_mod
 import telegram_bot as tg_mod
 import make_reels_1 as mr_mod
+import core.learning as brain
 
 VERSION = "v10-autopilot"
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -443,6 +444,12 @@ def run_sunday_learning(cfg, db, dry=False):
         db_mod.kv_set(db, "optimal_word_range", json.dumps(word_range))
     _refresh_topic_stats_scores(db)
 
+    # #0603: weekly winner DNA + loser autopsy
+    autopsy = brain.run_weekly_autopsy(cfg, db)
+    if autopsy:
+        db_mod.kv_set(db, "weekly_autopsy_json", json.dumps(autopsy, ensure_ascii=False))
+        db_mod.kv_set(db, "playbook_rules", json.dumps({"dos": autopsy["dos"], "donts": autopsy["donts"]}, ensure_ascii=False))
+
     summary = "\n".join(f"• #{h['id']} (Score {h['viral_score']}): {h['line1']} / {h['line2']}"
                         for h in hooks)
     word_note = f"\nOptimal word count: {word_range[0]}-{word_range[1]} words" if word_range else ""
@@ -605,8 +612,11 @@ def fetch_quotes(cfg, db, need, quotes_file=None):
 
     def take(items, topic_name, mood_name):
         for q in items:
-            full_text = f"{q.get('line1','')} {q.get('line2','')}"
-            if not is_similar_quote(full_text, existing_norm, threshold=0.65):
+            full_text = f"{q.get('line1', '')} {q.get('line2', '')}"
+            if (
+                not is_similar_quote(full_text, existing_norm, threshold=0.65)
+                and not brain.is_semantically_duplicate(db, q.get("line1", ""), q.get("line2", ""), threshold=0.72)
+            ):
                 existing_norm.append(norm(full_text))
                 q["_topic"] = topic_name
                 q["_mood"] = mood_name
@@ -706,6 +716,12 @@ def fill_schedule(cfg, db, quotes_file=None):
         tg_mod.notify(cfg, f"Sirf {len(quotes)}/{len(todo)} naye unique quotes mile (65% dedup active).")
 
     next_tag_num = int(db_mod.kv_get(db, "reminder_counter", "1"))
+    bandit_rec = brain.sample_bandit_arm(
+        db,
+        cfg.get("slots") or ["10:30", "15:00", "21:00"],
+        list(mr_mod.MOOD_PALETTES.keys()),
+        mr_mod.TEMPLATE_DNAS,
+    )
     for (day, slot, when), q in zip(todo, quotes):
         tag_type = (q.get("tag_type") or "REMINDER").upper()
         # #140: cycle counters cleanly per themed series (01-30)
@@ -713,18 +729,23 @@ def fill_schedule(cfg, db, quotes_file=None):
         next_tag_num += 1
         tag_text = f"{tag_type} #{tag_num:02d}" if tag_type in ("REMINDER", "LIFE RULE") else "Deep line"
         wc, cc, grade = compute_quote_text_stats(q["line1"], q["line2"])
-        db.execute(
+        tdna = q.get("template_dna")
+        if tdna not in mr_mod.TEMPLATE_DNAS:
+            tdna = bandit_rec["template_dna"] if slot == bandit_rec["slot"] else mr_mod.assign_template_dna(q.get("_mood", "dark"), q.get("reel_format", "standard"))
+        cur = db.execute(
             "INSERT OR IGNORE INTO reels(day,slot,line1,line2,caption,publish_at,status,updated_at,"
-            "topic,mood,reel_format,tag_text,first_comment,word_count,char_count,reading_grade) "
-            "VALUES(?,?,?,?,?,?, 'pending', ?,?,?,?,?,?,?,?,?)",
+            "topic,mood,reel_format,template_dna,tag_text,first_comment,word_count,char_count,reading_grade) "
+            "VALUES(?,?,?,?,?,?, 'pending', ?,?,?,?,?,?,?,?,?,?)",
             (
                 day, slot, q["line1"].strip(), q["line2"].strip(), q["caption"].strip(),
                 _iso_with_tz(when), _utcnow_iso(),
                 q.get("_topic", ""), q.get("_mood", "dark"),
-                q.get("reel_format", "standard"), tag_text, q.get("first_comment", ""),
+                q.get("reel_format", "standard"), tdna, tag_text, q.get("first_comment", ""),
                 wc, cc, grade,
             ),
         )
+        if cur.lastrowid:
+            brain.index_quote_embedding(db, cur.lastrowid, q["line1"], q["line2"])
         _update_topic_stats(db, q.get("_topic", ""))
     db_mod.kv_set(db, "reminder_counter", str(next_tag_num))
     db.commit()
@@ -737,11 +758,13 @@ def render_reel(row, out_dir):
     bgm = mr_mod.pick_bgm(topic=row["topic"] or "", mood=row["mood"],
                           exclude_bgm=row["exclude_bgm"])
     mp4 = os.path.join(out_dir, "reel.mp4")
+    tdna = row["template_dna"] if "template_dna" in row.keys() else None
     mp4_path, used_bgm = mr_mod.render_full_reel(
         row["line1"], row["line2"], mp4,
         topic=row["topic"] or "", mood=row["mood"], bgm_path=bgm,
         tag_text=row["tag_text"] or f"REMINDER #{row['id']:02d}",
         reel_format=row["reel_format"] or "standard",
+        template_dna=tdna,
     )
     return mp4_path, os.path.basename(used_bgm)
 
@@ -987,6 +1010,10 @@ SPAM_BLOCKLIST = [
     "promo", "dm me", "whatsapp", "telegram", "link", "bit.ly", "earn money",
     "follow for follow", "buy now", "click here", "giveaway", "free followers",
 ]
+VIP_SPONSOR_KEYWORDS = [
+    "sponsor", "sponsorship", "collab", "collaboration", "brand deal",
+    "paid promo", "partnership", "business inquiry", "agency", "campaign",
+]
 
 
 def auto_reply_comments(cfg, db, dry=False):
@@ -1032,8 +1059,25 @@ def auto_reply_comments(cfg, db, dry=False):
                     continue
                 if db.execute("SELECT 1 FROM replied_comments WHERE comment_id=?", (cid,)).fetchone():
                     continue
-                # #45 spam blocklist + #93 auto-hide
-                if any(k in ctext.lower() for k in SPAM_BLOCKLIST):
+                # #0703 Superfans CRM + VIP sponsor lead radar
+                if uname:
+                    db.execute(
+                        "INSERT INTO superfans(username, comment_count, last_comment_at, last_reel_id) "
+                        "VALUES(?, 1, ?, ?) ON CONFLICT(username) DO UPDATE SET "
+                        "comment_count=comment_count+1, last_comment_at=excluded.last_comment_at, last_reel_id=excluded.last_reel_id",
+                        (uname, _utcnow_iso(), r["id"]),
+                    )
+                    db.commit()
+                is_vip = any(k in ctext.lower() for k in VIP_SPONSOR_KEYWORDS)
+                if is_vip:
+                    tg_mod.notify(
+                        cfg,
+                        f"💼 VIP SPONSOR/COLLAB LEAD on Reel #{r['id']} from @{uname or 'unknown'}:\n\"{ctext[:280]}\"",
+                        attach_btn=True,
+                    )
+
+                # #45 spam blocklist + #93 auto-hide (skip hide for VIP sponsor inquiries)
+                if not is_vip and any(k in ctext.lower() for k in SPAM_BLOCKLIST):
                     try:
                         ig_mod.ig_request("POST", cfg, token, f"{cid}", json={"hide": True})
                     except Exception:
@@ -1046,8 +1090,10 @@ def auto_reply_comments(cfg, db, dry=False):
                     db.commit()
                     logger.info("Auto-hidden spam comment %s on reel #%s", cid, r["id"])
                     continue
-                # #7 contextual Gemini reply
-                reply_text = _gemini_contextual_reply(cfg, ctext, r)
+                sf_row = db.execute("SELECT comment_count FROM superfans WHERE username=?", (uname,)).fetchone() if uname else None
+                sf_cnt = int(sf_row["comment_count"]) if sf_row else 1
+                # #7 / #0701 / #0711 bilingual human-grade contextual reply
+                reply_text = _gemini_contextual_reply(cfg, ctext, r, loyalty_count=sf_cnt)
                 try:
                     ig_mod.ig_request("POST", cfg, token, f"{cid}/replies",
                                       json={"message": reply_text})
@@ -1074,20 +1120,28 @@ def auto_reply_comments(cfg, db, dry=False):
     return replied
 
 
-def _gemini_contextual_reply(cfg, comment_text, row):
-    """#7: short contextual Gemini reply referencing commenter text + reel quote."""
+def _gemini_contextual_reply(cfg, comment_text, row, loyalty_count=1):
+    """#7/#0701/#0711: bilingual human-grade reply with superfan & composure handling."""
+    stripped = (comment_text or "").strip()
+    if stripped and len(stripped) <= 6 and not any(ch.isalnum() for ch in stripped):
+        return "🙌🖤"
     try:
         from google import genai
         key = (cfg.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY", "")).strip()
         if not key:
-            return "Sach baat kaha aapne 🙌"
+            return "Always good seeing you here 🙌" if loyalty_count >= 3 else "Sach baat kaha aapne 🙌"
         client = genai.Client(api_key=key)
+        loyalty_note = (
+            f"Note: This commenter is a loyal repeat superfan ({loyalty_count} comments total) — be extra warm.\n"
+            if loyalty_count >= 3 else ""
+        )
         prompt = (
             f"Reel quote: \"{row['line1']} {row['line2']}\"\n"
             f"Commenter said: \"{comment_text}\"\n"
-            "Write a short, friendly, Hinglish Instagram reply (max 12 words) that "
-            "references their comment and the reel quote. Sound like a real person, "
-            "not a bot. No hashtags, no emoji spam."
+            f"{loyalty_note}"
+            "Write a short, warm, natural Instagram reply (max 12 words) matching their language "
+            "(Hindi/Hinglish or English). If they disagree or criticize, stay calm and dignified. "
+            "Sound 100% human, not robotic. No hashtags, max 1 emoji."
         )
         for model in mr_mod.get_text_models(client):
             try:
@@ -1097,9 +1151,9 @@ def _gemini_contextual_reply(cfg, comment_text, row):
                     return text[:200]
             except Exception:
                 continue
-        return "Sach baat kaha aapne 🙌"
+        return "Always good seeing you here 🙌" if loyalty_count >= 3 else "Sach baat kaha aapne 🙌"
     except Exception:
-        return "Sach baat kaha aapne 🙌"
+        return "Always good seeing you here 🙌" if loyalty_count >= 3 else "Sach baat kaha aapne 🙌"
 
 
 # --------------------------------------------------------------------- story share (#32 cue)
@@ -1185,36 +1239,78 @@ def _compute_reel_follows_and_fpv(db, row, m, f_gain):
 
 
 def _save_mode_metrics(db, row, mode, m, f_after, f_gain, now_iso):
-    suf = mode
+    suf = mode if mode in ("live", "24h", "7d", "30d") else "live"
     eff = lambda k: m[k] if m[k] is not None else row[f"{k}_{suf}"]
+    dur_ms = max(4000, int(mr_mod.calc_duration(row["line1"], row["line2"], row["reel_format"] or "standard") * 1000))
+    awt = m.get("avg_watch_time_ms") or row["avg_watch_time_ms"]
+    comp_pct = round((float(awt) / dur_ms) * 100.0, 2) if awt else row["completion_pct"]
+    ns = ig_mod.calc_north_star_breakdown(
+        eff("views"), eff("likes"), eff("comments"), eff("shares"), eff("saved"),
+        f_gain, reach=eff("reach"), completion_pct=comp_pct,
+    )
     vscore = ig_mod.calc_viral_rate_score(
-        eff("views"), eff("likes"), eff("comments"), eff("shares"), eff("saved"), f_gain)
+        eff("views"), eff("likes"), eff("comments"), eff("shares"), eff("saved"),
+        f_gain, reach=eff("reach"), completion_pct=comp_pct,
+    )
     reel_follows, fpv = _compute_reel_follows_and_fpv(db, row, m, f_gain)
     wc = row["word_count"]
     cc = row["char_count"]
     rg = row["reading_grade"]
     if wc is None:
         wc, cc, rg = compute_quote_text_stats(row["line1"], row["line2"])
-    if mode == "live":
+
+    # Record granular trajectory snapshot (#0604)
+    db.execute(
+        "INSERT INTO reel_snapshots(reel_id, window_name, captured_at, views, reach, likes, "
+        "comments, shares, saved, follows, avg_watch_time_ms, share_rate, save_rate, completion_pct) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (row["id"], mode, now_iso, m.get("views"), m.get("reach"), m.get("likes"),
+         m.get("comments"), m.get("shares"), m.get("saved"), reel_follows, awt,
+         ns["share_rate"], ns["save_rate"], comp_pct),
+    )
+
+    if mode in ("1h", "3h"):
+        col_mark = "tracked_1h_at" if mode == "1h" else "tracked_3h_at"
+        db.execute(
+            f"UPDATE reels SET views_live=COALESCE(?, views_live), likes_live=COALESCE(?, likes_live), "
+            "comments_live=COALESCE(?, comments_live), shares_live=COALESCE(?, shares_live), "
+            "saved_live=COALESCE(?, saved_live), reach_live=COALESCE(?, reach_live), "
+            "avg_watch_time_ms=COALESCE(?, avg_watch_time_ms), "
+            f"share_rate=?, save_rate=?, completion_pct=COALESCE(?, completion_pct), "
+            f"{col_mark}=?, live_tracked_at=?, updated_at=? WHERE id=?",
+            (m["views"], m["likes"], m["comments"], m["shares"], m["saved"], m["reach"],
+             m.get("avg_watch_time_ms"), ns["share_rate"], ns["save_rate"], comp_pct,
+             now_iso, now_iso, now_iso, row["id"]),
+        )
+    elif mode == "live":
         db.execute(
             "UPDATE reels SET views_live=COALESCE(?, views_live), likes_live=COALESCE(?, likes_live), "
             "comments_live=COALESCE(?, comments_live), shares_live=COALESCE(?, shares_live), "
             "saved_live=COALESCE(?, saved_live), reach_live=COALESCE(?, reach_live), "
             "avg_watch_time_ms=COALESCE(?, avg_watch_time_ms), "
+            "share_rate=?, save_rate=?, completion_pct=COALESCE(?, completion_pct), "
             "follows_live=COALESCE(?, follows_live), "
             "reel_follows=COALESCE(?, reel_follows), fpv=COALESCE(?, fpv), "
             "word_count=COALESCE(word_count, ?), char_count=COALESCE(char_count, ?), reading_grade=COALESCE(reading_grade, ?), "
             "followers_live=?, followers_gain_live=?, live_tracked_at=?, updated_at=? WHERE id=?",
             (m["views"], m["likes"], m["comments"], m["shares"], m["saved"], m["reach"],
-             m.get("avg_watch_time_ms"), m.get("follows"), reel_follows, fpv,
+             m.get("avg_watch_time_ms"), ns["share_rate"], ns["save_rate"], comp_pct,
+             m.get("follows"), reel_follows, fpv,
              wc, cc, rg, f_after, f_gain, now_iso, now_iso, row["id"]),
         )
     else:
+        traj = brain.classify_trajectory(
+            row["views_live"],
+            m["views"] if suf == "24h" else row["views_24h"],
+            m["views"] if suf == "7d" else row["views_7d"],
+            median_24h=300,
+        )
         db.execute(
             f"UPDATE reels SET views_{suf}=COALESCE(?, views_{suf}), likes_{suf}=COALESCE(?, likes_{suf}), "
             f"comments_{suf}=COALESCE(?, comments_{suf}), shares_{suf}=COALESCE(?, shares_{suf}), "
             f"saved_{suf}=COALESCE(?, saved_{suf}), reach_{suf}=COALESCE(?, reach_{suf}), "
             f"avg_watch_time_ms=COALESCE(?, avg_watch_time_ms), "
+            f"share_rate=?, save_rate=?, completion_pct=COALESCE(?, completion_pct), trajectory_label=?, "
             f"follows_{suf}=COALESCE(?, follows_{suf}), "
             "reel_follows=COALESCE(?, reel_follows), fpv=COALESCE(?, fpv), "
             "word_count=COALESCE(word_count, ?), char_count=COALESCE(char_count, ?), reading_grade=COALESCE(reading_grade, ?), "
@@ -1222,11 +1318,19 @@ def _save_mode_metrics(db, row, mode, m, f_after, f_gain, now_iso):
             "permalink=COALESCE(?, permalink), updated_at=? WHERE id=?",
             (
                 m["views"], m["likes"], m["comments"], m["shares"], m["saved"], m["reach"],
-                m.get("avg_watch_time_ms"), m.get("follows"), reel_follows, fpv,
+                m.get("avg_watch_time_ms"), ns["share_rate"], ns["save_rate"], comp_pct, traj,
+                m.get("follows"), reel_follows, fpv,
                 wc, cc, rg,
                 f_after, f_gain, vscore, now_iso, m["permalink"], now_iso, row["id"],
             ),
         )
+        if mode in ("24h", "7d"):
+            reward = min(1.0, ns["north_star_score"] / 100.0)
+            brain.update_bandit_arm(
+                db, row["slot"], row["mood"],
+                row["template_dna"] if "template_dna" in row.keys() and row["template_dna"] else "obsidian_minimal",
+                reward,
+            )
     db.commit()
     return vscore
 
@@ -1264,6 +1368,10 @@ def track_analytics(cfg, db, dry=False):
             jobs.append((row, "7d", age_hours))
         elif row["tracked_30d_at"] is None and age_hours >= 720.0:  # #77 30-day snapshot
             jobs.append((row, "30d", age_hours))
+        elif row["tracked_3h_at"] is None and age_hours >= 3.0 and row["tracked_24h_at"] is None:
+            jobs.append((row, "3h", age_hours))
+        elif row["tracked_1h_at"] is None and age_hours >= 1.0 and row["tracked_24h_at"] is None:
+            jobs.append((row, "1h", age_hours))
         elif row["tracked_24h_at"] is None and age_hours >= 0.2:
             jobs.append((row, "live", age_hours))
         elif (
@@ -1275,7 +1383,7 @@ def track_analytics(cfg, db, dry=False):
                 mode = "7d" if (row["tracked_7d_at"] is not None and row["views_7d"] is None) else "24h"
                 jobs.append((row, mode, age_hours))
 
-    _mode_prio = {"24h": 0, "7d": 1, "30d": 2, "live": 3}
+    _mode_prio = {"24h": 0, "7d": 1, "30d": 2, "3h": 3, "1h": 4, "live": 5}
     jobs.sort(key=lambda t: (
         _mode_prio.get(t[1], 9),
         0 if t[0]["views_live"] is None else 1,
@@ -1314,8 +1422,17 @@ def track_analytics(cfg, db, dry=False):
         f_after = next_followers_map.get(row["id"])
         f_gain = (f_after - int(f_before)) if (f_after is not None and f_before is not None) else None
         vscore = _save_mode_metrics(db, row, mode, m, f_after, f_gain, _utcnow_iso())
-        if mode == "live" and 1.0 <= age_hours <= 6.0 and m["views"] is not None:
+        if mode in ("live", "1h", "3h") and 1.0 <= age_hours <= 6.0 and m["views"] is not None:
             _maybe_auto_story_share(cfg, db, token, row, m["views"])
+        if mode in ("3h", "24h") and m["views"] is not None:
+            is_out, z_sc = brain.detect_viral_outlier(db, m["views"])
+            if is_out:
+                tg_mod.notify(
+                    cfg,
+                    f"🔥 VIRAL OUTLIER (z={z_sc}) on Reel #{row['id']} ({m['views']:,} views):\n"
+                    f"\"{row['line1']} {row['line2']}\"\n{row['permalink'] or ''}",
+                    attach_btn=True,
+                )
         updated += 1
         logger.info("ANALYTICS [%s] #%s: views=%s likes=%s f_gain=%s viral=%s",
                     mode, row["id"], m["views"], m["likes"], f_gain, vscore)
@@ -1604,8 +1721,13 @@ def export_analytics_json(cfg, db, out_path=None):
             "slot": r["slot"] or "", "reel_num": rnum, "reel_label": f"#{rnum:02d}",
             "line1": r["line1"] or "", "line2": r["line2"] or "", "topic": r["topic"] or "",
             "mood": r["mood"] or "", "bgm_file": r["bgm_file"] or "",
-            "reel_format": fmt, "badge": badge,
+            "reel_format": fmt, "template_dna": r["template_dna"] if "template_dna" in r.keys() else "obsidian_minimal",
+            "badge": badge,
             "word_count": wc, "char_count": cc, "reading_grade": rg,
+            "share_rate": r["share_rate"] if "share_rate" in r.keys() else None,
+            "save_rate": r["save_rate"] if "save_rate" in r.keys() else None,
+            "completion_pct": r["completion_pct"] if "completion_pct" in r.keys() else None,
+            "trajectory_label": r["trajectory_label"] if "trajectory_label" in r.keys() else None,
             "reel_follows": rf, "account_net_delta": net_delta, "fpv": fpv,
             "status": r["status"] or "pending", "media_id": r["media_id"],
             "permalink": r["permalink"], "publish_at": r["publish_at"], "posted_at": r["posted_at"],
@@ -1690,6 +1812,30 @@ def export_analytics_json(cfg, db, out_path=None):
             remaining = max(0, next_ms - cur_followers_val)
             eta_days = int(round(remaining / vel_30d)) if vel_30d > 0 else None
 
+    autopsy_raw = db_mod.kv_get(db, "weekly_autopsy_json")
+    autopsy_obj = None
+    if autopsy_raw:
+        try:
+            autopsy_obj = json.loads(autopsy_raw)
+        except Exception:
+            pass
+    superfans_list = [
+        dict(sf) for sf in db.execute(
+            "SELECT username, comment_count, last_comment_at, last_reel_id FROM superfans ORDER BY comment_count DESC LIMIT 10"
+        ).fetchall()
+    ]
+    upcoming_queue = [
+        {
+            "id": pr["id"], "day": pr["day"], "date_display": _fmt_ddmmyyyy(pr["day"]),
+            "slot": pr["slot"], "line1": pr["line1"], "line2": pr["line2"],
+            "topic": pr["topic"], "mood": pr["mood"], "reel_format": pr["reel_format"],
+            "template_dna": pr["template_dna"] if "template_dna" in pr.keys() else "obsidian_minimal",
+        }
+        for pr in db.execute(
+            "SELECT * FROM reels WHERE status='pending' ORDER BY publish_at ASC LIMIT 28"
+        ).fetchall()
+    ]
+
     days_left = _token_days_left(db)
     ins_err = (db_mod.kv_get(db, "last_insights_error", "") or "").strip() or None
     payload = {
@@ -1711,6 +1857,13 @@ def export_analytics_json(cfg, db, out_path=None):
             "daily_velocity_30d": vel_30d,
             "eta_days": eta_days,
         },
+        "ai_brain_summary": {
+            "top_arms": brain.top_bandit_arms(db, limit=8),
+            "power_words": brain.mine_power_words(db, limit=12),
+            "autopsy": autopsy_obj,
+            "superfans": superfans_list,
+        },
+        "upcoming_queue": upcoming_queue,
         "reels": reels_out,
     }
     with open(out_path, "w", encoding="utf-8") as f:

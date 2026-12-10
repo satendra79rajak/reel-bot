@@ -103,10 +103,78 @@ V9_COLUMNS = [
     ("word_count", "INTEGER"),
     ("char_count", "INTEGER"),
     ("reading_grade", "REAL"),
+    # Phase 3 algorithm & trajectory metrics (#0402, #0403, #0604)
+    ("share_rate", "REAL"),
+    ("save_rate", "REAL"),
+    ("completion_pct", "REAL"),
+    ("template_dna", "TEXT"),
+    ("trajectory_label", "TEXT"),
+    ("tracked_1h_at", "TEXT"),
+    ("tracked_3h_at", "TEXT"),
+    ("total_watch_time_ms", "INTEGER"),
 ]
 
-# New v10 tables (#176 duplicate-caption guard, #180 command audit, #0630 topic fatigue)
+# New v10 tables (#176 duplicate-caption guard, #180 command audit, #0630 topic fatigue, Phase 3 brain)
 NEW_TABLES = [
+    """
+    CREATE TABLE IF NOT EXISTS bandit_arms(
+      arm_key TEXT PRIMARY KEY,
+      slot TEXT,
+      mood TEXT,
+      template_dna TEXT,
+      alpha REAL DEFAULT 1.0,
+      beta REAL DEFAULT 1.0,
+      pulls INTEGER DEFAULT 0,
+      total_reward REAL DEFAULT 0.0,
+      updated_at TEXT
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS reel_snapshots(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      reel_id INTEGER,
+      window_name TEXT,
+      captured_at TEXT,
+      views INTEGER,
+      reach INTEGER,
+      likes INTEGER,
+      comments INTEGER,
+      shares INTEGER,
+      saved INTEGER,
+      follows INTEGER,
+      avg_watch_time_ms INTEGER,
+      share_rate REAL,
+      save_rate REAL,
+      completion_pct REAL
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS superfans(
+      username TEXT PRIMARY KEY,
+      comment_count INTEGER DEFAULT 0,
+      last_comment_at TEXT,
+      last_reel_id INTEGER
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS quote_embeddings(
+      reel_id INTEGER PRIMARY KEY,
+      tokens_json TEXT,
+      updated_at TEXT
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS experiments(
+      exp_id TEXT PRIMARY KEY,
+      variable TEXT,
+      control_val TEXT,
+      variant_val TEXT,
+      start_at TEXT,
+      control_n INTEGER DEFAULT 0,
+      variant_n INTEGER DEFAULT 0,
+      winner TEXT
+    );
+    """,
     """
     CREATE TABLE IF NOT EXISTS topic_stats(
       topic TEXT PRIMARY KEY,

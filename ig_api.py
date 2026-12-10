@@ -30,21 +30,47 @@ class TokenError(Exception):
     pass
 
 
-def calc_viral_rate_score(views, likes, comments, shares, saved, followers_gain):
-    """#73: rate-based viral_score — blends normalized rates (shares/views,
-    saves/views) with log(views) so high-efficiency gems win over raw counts."""
+def calc_north_star_breakdown(views, likes, comments, shares, saved, followers_gain, reach=None, completion_pct=None):
+    """Phase 3 North-Star scoring: Sends-Per-Reach weighted 40% (#0403, #0602)."""
+    denom = int(reach) if (reach is not None and int(reach) > 0) else max(int(views or 0), 1)
+    share_rate = round(((shares or 0) / denom) * 100.0, 3)
+    save_rate = round(((saved or 0) / denom) * 100.0, 3)
+    comment_rate = round(((comments or 0) / denom) * 100.0, 3)
+    comp = float(completion_pct) if completion_pct is not None else 0.0
+    follow_eff = ((followers_gain or 0) / denom) * 1000.0
+    # 40% share_rate + 25% completion + 20% save_rate + 15% follow/comment signal
+    composite = (
+        0.40 * min(share_rate * 20.0, 100.0)
+        + 0.25 * min(comp / 1.2, 100.0)
+        + 0.20 * min(save_rate * 15.0, 100.0)
+        + 0.15 * min(follow_eff * 10.0 + comment_rate * 10.0, 100.0)
+    )
+    return {
+        "share_rate": share_rate,
+        "save_rate": save_rate,
+        "completion_pct": round(comp, 2) if completion_pct is not None else None,
+        "north_star_score": round(composite, 2),
+    }
+
+
+def calc_viral_rate_score(views, likes, comments, shares, saved, followers_gain, reach=None, completion_pct=None):
+    """#73/#0403: Sends-Per-Reach (40%) + completion/saves + log(views) score."""
     import math
     v = views or 0
     if v <= 0:
         return 0
-    share_rate = (shares or 0) / v
-    save_rate = (saved or 0) / v
-    comment_rate = (comments or 0) / v
+    denom = max(int(reach or 0), int(v), 1)
+    sends_per_reach = (shares or 0) / denom
+    save_rate = (saved or 0) / denom
+    comment_rate = (comments or 0) / denom
+    comp_bonus = (float(completion_pct) / 100.0) * 600 if completion_pct else 0.0
     log_views = math.log10(v + 1)
+    # 40% weighting via sends_per_reach multiplier (3200 vs 1500/800)
     return int(
-        share_rate * 2000
-        + save_rate * 1500
+        sends_per_reach * 3200
+        + save_rate * 1600
         + comment_rate * 800
+        + comp_bonus
         + (followers_gain or 0) * 10
         + log_views * 25
     )
@@ -250,13 +276,15 @@ def build_media_payload(row, cfg):
         "media_type": "REELS",
         "video_url": row["video_url"],
         "caption": caption,
-        # #27 explicitly request grid visibility
-        "share_to_feed": True,
-        # #26 thumbnail at 2.5s (past the black fade-in region) — or cover_url
+        # #27 / #0406 strategic share_to_feed toggle
+        "share_to_feed": bool(row.get("share_to_feed", True)),
+        # #26 thumbnail at 2.5s — or explicit high-CTR cover_url (#0105)
         "thumb_offset": 2500,
         # #28 branded audio metadata
         "audio_name": f'{cfg.get("brand_handle", "@lensbysatendra")} - {row.get("mood") or "mindset"}',
     }
+    if row.get("cover_url"):
+        payload["cover_url"] = row["cover_url"]
     # #29 optional location tagging for regional Explore discovery
     loc = (cfg.get("location_id") or row.get("location_id") or "").strip()
     if loc:
