@@ -1,15 +1,15 @@
-# reel-bot v10-autopilot pinned dependencies
-# Always test on ubuntu-latest Python 3.12 before deploying
+# reel-bot v10-autopilot pinned dependencies (#0806)
+# Tested on ubuntu-latest & Windows Python 3.12
 
 # Core
-google-genai>=1.0.0,<2.0.0  # Gemini API (strict pins for CI stability)
-pillow>=10.0.0,<12.0.0    # PIL / image rendering
-imageio-ffmpeg            # FFmpeg binary discovery
-cryptography>=42.0.0      # Fernet encryption for tokens
-tzdata                    # IANA timezone support
+google-genai>=1.0.0,<4.0.0  # Gemini API
+pillow>=10.0.0,<14.0.0      # PIL / image rendering
+imageio-ffmpeg>=0.5.1,<1.0.0  # FFmpeg binary discovery
+cryptography>=42.0.0,<52.0.0  # Fernet encryption for tokens
+tzdata>=2024.1              # IANA timezone support
 
 # Analytics / export
-requests>=2.31.0          # HTTP client for IG API + Google Sheets
+requests>=2.31.0,<3.0.0     # HTTP client for IG API + Google Sheets
 
-# Optional / optional features
-python-dotenv>=1.0.0      # .env file loading (if used instead of manual env)
+# Optional / local dev env loading
+python-dotenv>=1.0.0,<2.0.0 # .env file loading

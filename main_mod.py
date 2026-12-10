@@ -14,6 +14,7 @@ import base64
 import json
 import os
 import random
+import re
 import shutil
 import signal
 import sqlite3
@@ -111,12 +112,14 @@ def _git(*args, input=None):
     return subprocess.run(["git", *args], capture_output=True, input=input)
 
 
-def state_pull():
-    """Pull schedule.db from the 'state' branch.
+def state_pull(cfg=None):
+    """Pull schedule.db from the 'state' branch with integrity auto-heal (#151, #0805).
 
     #151: if git fetch fails transiently when the state branch exists, abort
     the tick immediately instead of creating an empty DB that state_push would
     then force-wipe.
+    #0805: verify PRAGMA integrity_check; if HEAD commit DB is corrupt, walk
+    prior commits on origin/state until a valid DB is restored.
     """
     if not in_actions():
         return
@@ -137,20 +140,46 @@ def state_pull():
         os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
         with open(DB_PATH, "wb") as f:
             f.write(r.stdout)
-        logger.info("state_pull: schedule.db pulled from 'state' branch")
+        if db_mod.verify_sqlite_file(DB_PATH):
+            logger.info("state_pull: schedule.db pulled from 'state' branch (integrity OK)")
+            return
+        # Auto-heal from previous valid commit on state branch (#0805)
+        logger.error("state_pull: schedule.db failed PRAGMA integrity_check — scanning prior state commits")
+        _git("fetch", "--depth=20", "origin",
+             f"+refs/heads/{STATE_BRANCH}:refs/remotes/origin/{STATE_BRANCH}")
+        rev = _git("rev-list", "-n", "15", f"refs/remotes/origin/{STATE_BRANCH}")
+        for sha in rev.stdout.decode(errors="ignore").splitlines()[1:]:
+            sha = sha.strip()
+            if not sha:
+                continue
+            cand = _git("show", f"{sha}:schedule.db")
+            if cand.returncode == 0 and cand.stdout:
+                with open(DB_PATH, "wb") as f:
+                    f.write(cand.stdout)
+                if db_mod.verify_sqlite_file(DB_PATH):
+                    logger.warning("state_pull: restored valid schedule.db from commit %s", sha[:10])
+                    if cfg:
+                        tg_mod.notify(cfg, f"⚠️ DB corruption detected at HEAD; auto-restored from state@{sha[:10]}")
+                    return
+        raise RuntimeError("state_pull: pulled schedule.db and recent backups failed integrity_check")
     else:
         logger.info("state_pull: no schedule.db on 'state' branch yet (first run)")
 
 
 def state_push():
-    """Push schedule.db + analytics JSON to the 'state' branch.
+    """Push schedule.db + analytics JSON to the 'state' branch atomically (#152, #0804).
 
-    #152: commit-tree with -p onto refs/remotes/origin/state so rollback
-    history is preserved (no orphan force-pushes). Fetches first to guard
-    against stale pushes.
+    Flushes SQLite WAL first via PRAGMA wal_checkpoint(TRUNCATE), then performs up
+    to 3 fast-forward push retries re-fetching origin/state on each attempt so
+    concurrent manual/cron runs never overwrite each other.
     """
     if not in_actions() or not os.path.exists(DB_PATH):
         return True
+
+    db_mod.checkpoint_wal(DB_PATH)
+    if not db_mod.verify_sqlite_file(DB_PATH):
+        logger.error("state_push aborted: schedule.db failed PRAGMA integrity_check before push")
+        return False
 
     files = [
         ("schedule.db", DB_PATH),
@@ -158,10 +187,9 @@ def state_push():
         ("quotes_backup.json", QUOTES_BACKUP_PATH),
     ]
 
-    _git("fetch", "--depth=1", "origin",
-         f"+refs/heads/{STATE_BRANCH}:refs/remotes/origin/{STATE_BRANCH}")
-
-    for _ in range(3):
+    for attempt in range(3):
+        _git("fetch", "--depth=1", "origin",
+             f"+refs/heads/{STATE_BRANCH}:refs/remotes/origin/{STATE_BRANCH}")
         entries = []
         for name, fpath in files:
             if os.path.exists(fpath):
@@ -172,23 +200,23 @@ def state_push():
         tree = _git("mktree",
                     input=("\n".join(e[1] for e in entries) + "\n").encode()).stdout.decode().strip()
         if not tree:
-            time.sleep(3)
+            time.sleep(2 ** attempt)
             continue
 
         parent_args = ["commit-tree", tree, "-m", f"state {_utcnow_iso()}"]
-        show = _git("show", f"refs/remotes/origin/{STATE_BRANCH}:schedule.db")
-        if show.returncode == 0:
+        has_remote = _git("rev-parse", "--verify", f"refs/remotes/origin/{STATE_BRANCH}").returncode == 0
+        if has_remote:
             parent_args += ["-p", f"refs/remotes/origin/{STATE_BRANCH}"]
         c = _git(*parent_args)
         commit = c.stdout.decode().strip()
         if commit:
-            p = _git("push", "--force", "origin", f"{commit}:refs/heads/{STATE_BRANCH}")
+            p = _git("push", "origin", f"{commit}:refs/heads/{STATE_BRANCH}")
             if p.returncode == 0:
                 logger.info("state_push: pushed to 'state' branch (%s)", commit[:10])
                 return True
-            logger.warning("state_push: push failed: %s",
+            logger.warning("state_push attempt %d failed: %s", attempt + 1,
                            p.stderr.decode(errors="ignore")[-200:])
-        time.sleep(3)
+        time.sleep(2 ** attempt)
     logger.error("STATE SAVE FAIL: could not push to 'state' branch after retries")
     return False
 
@@ -409,14 +437,134 @@ def run_sunday_learning(cfg, db, dry=False):
     weights = _compute_slot_mood_format_weights(db)
     db_mod.kv_set(db, "slot_mood_weights", json.dumps(weights, ensure_ascii=False))
 
+    # #0631: compute optimal word count range from top 25% of 30d reels
+    word_range = _compute_optimal_word_range(db)
+    if word_range:
+        db_mod.kv_set(db, "optimal_word_range", json.dumps(word_range))
+    _refresh_topic_stats_scores(db)
+
     summary = "\n".join(f"• #{h['id']} (Score {h['viral_score']}): {h['line1']} / {h['line2']}"
                         for h in hooks)
+    word_note = f"\nOptimal word count: {word_range[0]}-{word_range[1]} words" if word_range else ""
     tg_mod.notify(
         cfg,
         f"🧠 AI Self-Learning Loop Updated ({week_key}):\n"
-        f"Top 3 viral hooks + slot/mood/format weights saved:\n{summary}",
+        f"Top 3 viral hooks + slot/mood/format weights saved:{word_note}\n{summary}",
         attach_btn=True,
     )
+
+
+def compute_quote_text_stats(line1, line2):
+    """Compute (word_count, char_count, reading_grade) for quote text (#0631)."""
+    text = f"{line1 or ''} {line2 or ''}".strip()
+    words = re.findall(r"[A-Za-z0-9\u0900-\u097F']+", text)
+    wc = len(words)
+    cc = len(text)
+    if wc == 0:
+        return 0, cc, 1.0
+    avg_len = sum(len(w) for w in words) / wc
+    grade = round(max(1.0, min(12.0, 0.39 * wc + 1.1 * avg_len - 2.5)), 2)
+    return wc, cc, grade
+
+
+def _compute_optimal_word_range(db):
+    """Find optimal [min_words, max_words] among top-quartile 30d done reels (#0631)."""
+    cutoff = _utcnow_iso_minus_days(30)
+    rows = db.execute(
+        "SELECT line1, line2, word_count, COALESCE(viral_score_7d, viral_score_24h, 0) vs "
+        "FROM reels WHERE status='done' AND posted_at >= ? ORDER BY vs DESC",
+        (cutoff,),
+    ).fetchall()
+    if len(rows) < 4:
+        return None
+    top_n = max(2, len(rows) // 4)
+    wcs = []
+    for r in rows[:top_n]:
+        wc = r["word_count"]
+        if not wc:
+            wc, _, _ = compute_quote_text_stats(r["line1"], r["line2"])
+        if wc > 0:
+            wcs.append(int(wc))
+    if not wcs:
+        return None
+    return [max(5, min(wcs)), min(22, max(wcs))]
+
+
+def _update_topic_stats(db, topic, now_iso=None):
+    """Record topic usage in topic_stats table (#0630)."""
+    t = (topic or "").strip()
+    if not t or t.lower() == "custom":
+        return
+    ts = now_iso or _utcnow_iso()
+    db.execute(
+        "INSERT INTO topic_stats(topic, uses_total, uses_14d, avg_viral_score, last_used_at) "
+        "VALUES(?, 1, 1, 0.0, ?) "
+        "ON CONFLICT(topic) DO UPDATE SET uses_total=uses_total+1, uses_14d=uses_14d+1, last_used_at=?",
+        (t, ts, ts),
+    )
+
+
+def _refresh_topic_stats_scores(db):
+    """Recompute 14-day usage & rolling viral_score per topic in topic_stats (#0630)."""
+    cutoff_14 = _utcnow_iso_minus_days(14)
+    rows = db.execute(
+        "SELECT topic, COUNT(*) total_n, "
+        "SUM(CASE WHEN COALESCE(posted_at, publish_at) >= ? THEN 1 ELSE 0 END) recent_n, "
+        "AVG(COALESCE(viral_score_7d, viral_score_24h, 0)) avg_vs, "
+        "MAX(COALESCE(posted_at, publish_at)) last_ts "
+        "FROM reels WHERE topic IS NOT NULL AND topic != '' GROUP BY topic",
+        (cutoff_14,),
+    ).fetchall()
+    for r in rows:
+        t = (r["topic"] or "").strip()
+        if not t:
+            continue
+        db.execute(
+            "INSERT INTO topic_stats(topic, uses_total, uses_14d, avg_viral_score, last_used_at) "
+            "VALUES(?,?,?,?,?) ON CONFLICT(topic) DO UPDATE SET "
+            "uses_total=excluded.uses_total, uses_14d=excluded.uses_14d, "
+            "avg_viral_score=excluded.avg_viral_score, last_used_at=COALESCE(excluded.last_used_at, topic_stats.last_used_at)",
+            (t, int(r["total_n"] or 0), int(r["recent_n"] or 0), round(float(r["avg_vs"] or 0.0), 1), r["last_ts"]),
+        )
+    db.commit()
+
+
+def _pick_weighted_topic(db, topics, used_in_call=None):
+    """Pick next topic factoring performance and 7-day fatigue cooldown (#0630)."""
+    if not topics:
+        return None
+    used_in_call = used_in_call or set()
+    now = _utcnow()
+    stats = {}
+    for r in db.execute("SELECT topic, uses_14d, avg_viral_score, last_used_at FROM topic_stats").fetchall():
+        stats[r["topic"].strip().lower()] = dict(r)
+    best_topic = None
+    best_score = -1e9
+    for i, t in enumerate(topics):
+        tl = t.strip().lower()
+        if tl in used_in_call and len(topics) > len(used_in_call):
+            continue
+        st = stats.get(tl)
+        if not st:
+            # Fresh unseen topic gets slight exploration bonus over fatigued ones
+            score = 50.0 - i * 0.01
+        else:
+            perf = min(float(st.get("avg_viral_score") or 0.0) / 100.0, 100.0)
+            uses14 = int(st.get("uses_14d") or 0)
+            cooldown_pen = 0.0
+            last_ts = st.get("last_used_at")
+            if last_ts:
+                try:
+                    days_ago = max(0.0, (now - _parse_utc(last_ts)).total_seconds() / 86400.0)
+                    if days_ago < 7.0:
+                        cooldown_pen = (7.0 - days_ago) * 15.0
+                except Exception:
+                    pass
+            score = perf - uses14 * 6.0 - cooldown_pen - i * 0.01
+        if score > best_score:
+            best_score = score
+            best_topic = t
+    return best_topic or topics[0]
 
 
 def _compute_slot_mood_format_weights(db):
@@ -480,12 +628,20 @@ def fetch_quotes(cfg, db, need, quotes_file=None):
             winner_hooks = json.loads(raw_hooks)
         except Exception:
             pass
+    word_range = None
+    raw_wr = db_mod.kv_get(db, "optimal_word_range")
+    if raw_wr:
+        try:
+            word_range = json.loads(raw_wr)
+        except Exception:
+            pass
 
     topics, from_sheet = read_topics(cfg)
     if not topics:
         raise RuntimeError("Topics.txt aur Google Sheet dono khali hain.")
 
     tried_occasion = False
+    used_topics_in_call = set()
     for _ in range(need // 12 + 3):
         if len(out) >= need:
             break
@@ -497,17 +653,21 @@ def fetch_quotes(cfg, db, need, quotes_file=None):
             mood = occasion.get("mood") or mr_mod.detect_mood(topic)
             logger.info("Occasion Detected: %s (%s)", topic, mood)
             batch = mr_mod.get_12_quotes(topic, avoid=avoid,
-                                         winner_hooks=winner_hooks, occasion=occasion)
+                                         winner_hooks=winner_hooks, occasion=occasion,
+                                         word_range=word_range)
             take(batch, topic, mood)
             continue
         if not topics:
             break
         idx = int(db_mod.kv_get(db, "topic_idx", "0"))
-        topic = topics[idx % len(topics)]
+        topic = _pick_weighted_topic(db, topics, used_topics_in_call) or topics[idx % len(topics)]
+        used_topics_in_call.add(topic.strip().lower())
         db_mod.kv_set(db, "topic_idx", str(idx + 1))
         mood = mr_mod.detect_mood(topic)
         logger.info("Topic: %s (mood=%s)", topic, mood)
-        batch = mr_mod.get_12_quotes(topic, avoid=avoid, winner_hooks=winner_hooks)
+        batch = mr_mod.get_12_quotes(topic, avoid=avoid, winner_hooks=winner_hooks,
+                                     word_range=word_range)
+        _update_topic_stats(db, topic)
         take(batch, topic, mood)
         if from_sheet:
             _sheet_webhook_update(cfg, topic, status="Used")
@@ -552,16 +712,20 @@ def fill_schedule(cfg, db, quotes_file=None):
         tag_num = ((next_tag_num - 1) % 30) + 1
         next_tag_num += 1
         tag_text = f"{tag_type} #{tag_num:02d}" if tag_type in ("REMINDER", "LIFE RULE") else "Deep line"
+        wc, cc, grade = compute_quote_text_stats(q["line1"], q["line2"])
         db.execute(
             "INSERT OR IGNORE INTO reels(day,slot,line1,line2,caption,publish_at,status,updated_at,"
-            "topic,mood,reel_format,tag_text,first_comment) VALUES(?,?,?,?,?,?, 'pending', ?,?,?,?,?,?)",
+            "topic,mood,reel_format,tag_text,first_comment,word_count,char_count,reading_grade) "
+            "VALUES(?,?,?,?,?,?, 'pending', ?,?,?,?,?,?,?,?,?)",
             (
                 day, slot, q["line1"].strip(), q["line2"].strip(), q["caption"].strip(),
                 _iso_with_tz(when), _utcnow_iso(),
                 q.get("_topic", ""), q.get("_mood", "dark"),
                 q.get("reel_format", "standard"), tag_text, q.get("first_comment", ""),
+                wc, cc, grade,
             ),
         )
+        _update_topic_stats(db, q.get("_topic", ""))
     db_mod.kv_set(db, "reminder_counter", str(next_tag_num))
     db.commit()
     logger.info("%d nayi reels schedule hui.", min(len(quotes), len(todo)))
@@ -831,7 +995,7 @@ def auto_reply_comments(cfg, db, dry=False):
         return 0
     cutoff = _utcnow_iso_minus_days(2)  # last 48h
     rows = db.execute(
-        "SELECT id, media_id, line1, line2 FROM reels WHERE status='done' AND media_id IS NOT NULL "
+        "SELECT id, media_id, line1, line2, first_comment_id FROM reels WHERE status='done' AND media_id IS NOT NULL "
         "AND media_id != '' AND media_id != 'already-published' AND posted_at >= ? "
         "ORDER BY posted_at DESC LIMIT 8",
         (cutoff,),
@@ -863,7 +1027,8 @@ def auto_reply_comments(cfg, db, dry=False):
                 cid = str(c.get("id", ""))
                 uname = (c.get("username") or (c.get("from") or {}).get("username") or "").lower()
                 ctext = (c.get("text") or "")
-                if not cid or uname == (cfg.get("brand_handle", "@lensbysatendra").lstrip("@").lower()):
+                own_fcid = str(r["first_comment_id"] or "")
+                if not cid or (own_fcid and cid == own_fcid) or uname == (cfg.get("brand_handle", "@lensbysatendra").lstrip("@").lower()):
                     continue
                 if db.execute("SELECT 1 FROM replied_comments WHERE comment_id=?", (cid,)).fetchone():
                     continue
@@ -985,21 +1150,64 @@ def _maybe_auto_story_share(cfg, db, token, row, live_views):
     )
 
 
-# --------------------------------------------------------------------- analytics (#71, #72)
+# --------------------------------------------------------------------- analytics (#71, #72, #0430)
+def _compute_reel_follows_and_fpv(db, row, m, f_gain):
+    """Compute direct or reach-weighted reel follower attribution + FPV per 1k views (#0430)."""
+    views = m.get("views")
+    if views is None:
+        views = row["views_30d"] or row["views_7d"] or row["views_24h"] or row["views_live"]
+
+    if m.get("follows") is not None:
+        rf = int(m["follows"])
+    elif f_gain is not None and f_gain > 0:
+        # Attribute net account gain proportionally by views within same UTC day if multiple reels ran
+        day = row["day"] or ""
+        peers = db.execute(
+            "SELECT id, COALESCE(views_30d, views_7d, views_24h, views_live, 0) v "
+            "FROM reels WHERE status='done' AND day=?",
+            (day,),
+        ).fetchall() if day else []
+        cur_v = int(views or 0)
+        tot_v = sum(max(1, int(p["v"] or 0)) for p in peers) if len(peers) > 1 else max(1, cur_v)
+        if len(peers) > 1 and tot_v > 0 and cur_v > 0:
+            rf = int(round(f_gain * (cur_v / tot_v)))
+        else:
+            rf = int(f_gain)
+    elif f_gain is not None:
+        rf = 0
+    else:
+        rf = row["reel_follows"]
+
+    fpv = None
+    if rf is not None and views and int(views) > 0:
+        fpv = round((int(rf) / int(views)) * 1000.0, 2)
+    return rf, fpv
+
+
 def _save_mode_metrics(db, row, mode, m, f_after, f_gain, now_iso):
     suf = mode
     eff = lambda k: m[k] if m[k] is not None else row[f"{k}_{suf}"]
     vscore = ig_mod.calc_viral_rate_score(
         eff("views"), eff("likes"), eff("comments"), eff("shares"), eff("saved"), f_gain)
+    reel_follows, fpv = _compute_reel_follows_and_fpv(db, row, m, f_gain)
+    wc = row["word_count"]
+    cc = row["char_count"]
+    rg = row["reading_grade"]
+    if wc is None:
+        wc, cc, rg = compute_quote_text_stats(row["line1"], row["line2"])
     if mode == "live":
         db.execute(
             "UPDATE reels SET views_live=COALESCE(?, views_live), likes_live=COALESCE(?, likes_live), "
             "comments_live=COALESCE(?, comments_live), shares_live=COALESCE(?, shares_live), "
             "saved_live=COALESCE(?, saved_live), reach_live=COALESCE(?, reach_live), "
             "avg_watch_time_ms=COALESCE(?, avg_watch_time_ms), "
+            "follows_live=COALESCE(?, follows_live), "
+            "reel_follows=COALESCE(?, reel_follows), fpv=COALESCE(?, fpv), "
+            "word_count=COALESCE(word_count, ?), char_count=COALESCE(char_count, ?), reading_grade=COALESCE(reading_grade, ?), "
             "followers_live=?, followers_gain_live=?, live_tracked_at=?, updated_at=? WHERE id=?",
             (m["views"], m["likes"], m["comments"], m["shares"], m["saved"], m["reach"],
-             m.get("avg_watch_time_ms"), f_after, f_gain, now_iso, now_iso, row["id"]),
+             m.get("avg_watch_time_ms"), m.get("follows"), reel_follows, fpv,
+             wc, cc, rg, f_after, f_gain, now_iso, now_iso, row["id"]),
         )
     else:
         db.execute(
@@ -1007,11 +1215,15 @@ def _save_mode_metrics(db, row, mode, m, f_after, f_gain, now_iso):
             f"comments_{suf}=COALESCE(?, comments_{suf}), shares_{suf}=COALESCE(?, shares_{suf}), "
             f"saved_{suf}=COALESCE(?, saved_{suf}), reach_{suf}=COALESCE(?, reach_{suf}), "
             f"avg_watch_time_ms=COALESCE(?, avg_watch_time_ms), "
+            f"follows_{suf}=COALESCE(?, follows_{suf}), "
+            "reel_follows=COALESCE(?, reel_follows), fpv=COALESCE(?, fpv), "
+            "word_count=COALESCE(word_count, ?), char_count=COALESCE(char_count, ?), reading_grade=COALESCE(reading_grade, ?), "
             f"followers_{suf}=?, followers_gain_{suf}=?, viral_score_{suf}=?, tracked_{suf}_at=COALESCE(tracked_{suf}_at, ?), "
             "permalink=COALESCE(?, permalink), updated_at=? WHERE id=?",
             (
                 m["views"], m["likes"], m["comments"], m["shares"], m["saved"], m["reach"],
-                m.get("avg_watch_time_ms"),
+                m.get("avg_watch_time_ms"), m.get("follows"), reel_follows, fpv,
+                wc, cc, rg,
                 f_after, f_gain, vscore, now_iso, m["permalink"], now_iso, row["id"],
             ),
         )
@@ -1063,7 +1275,12 @@ def track_analytics(cfg, db, dry=False):
                 mode = "7d" if (row["tracked_7d_at"] is not None and row["views_7d"] is None) else "24h"
                 jobs.append((row, mode, age_hours))
 
-    jobs.sort(key=lambda t: (0 if t[0]["views_live"] is None else 1, t[0]["live_tracked_at"] or ""))
+    _mode_prio = {"24h": 0, "7d": 1, "30d": 2, "live": 3}
+    jobs.sort(key=lambda t: (
+        _mode_prio.get(t[1], 9),
+        0 if t[0]["views_live"] is None else 1,
+        t[0]["live_tracked_at"] or "",
+    ))
 
     ordered_posted = db.execute(
         "SELECT id, followers_before FROM reels WHERE status='done' AND followers_before IS NOT NULL "
@@ -1104,6 +1321,9 @@ def track_analytics(cfg, db, dry=False):
                     mode, row["id"], m["views"], m["likes"], f_gain, vscore)
         if mode in ("24h", "7d") and m["views"] is not None and row["topic"]:
             _sheet_webhook_update(cfg, row["topic"], "Used", m["views"])
+
+    if updated > 0:
+        _refresh_topic_stats_scores(db)
 
     if any_views_ok:
         db_mod.kv_set(db, "last_insights_error", "")
@@ -1329,25 +1549,64 @@ def export_analytics_json(cfg, db, out_path=None):
     day_counters = {}
     reels_out = []
     backup_quotes = []
+    template_agg = {}
     last_post_at = None
+    cutoff_30d_iso = _utcnow_iso_minus_days(30)
+    followers_30d_start = None
     for r in rows:
         day = r["day"] or ""
         day_counters[day] = day_counters.get(day, 0) + 1
         rnum = day_counters[day]
         if r["posted_at"] and (not last_post_at or r["posted_at"] > last_post_at):
             last_post_at = r["posted_at"]
+        if r["status"] == "done" and r["followers_before"] is not None:
+            pts = r["posted_at"] or r["publish_at"] or ""
+            if pts >= cutoff_30d_iso:
+                if followers_30d_start is None or int(r["followers_before"]) < followers_30d_start:
+                    followers_30d_start = int(r["followers_before"])
         # #169 badges: source_reel_id=REMIX, evergreen_reposted_at=60D, else ORIG
         badge = "ORIG"
         if r["source_reel_id"]:
             badge = "REMIX"
         elif r["evergreen_reposted_at"]:
             badge = "60D"
+        wc = r["word_count"]
+        cc = r["char_count"]
+        rg = r["reading_grade"]
+        if wc is None:
+            wc, cc, rg = compute_quote_text_stats(r["line1"], r["line2"])
+        net_delta = clean_f_gain.get(r["id"], r["followers_gain_7d"] if r["tracked_7d_at"] else (r["followers_gain_24h"] if r["tracked_24h_at"] else r["followers_gain_live"]))
+        rf = r["reel_follows"]
+        if rf is None and net_delta is not None:
+            rf = max(0, int(net_delta))
+        best_v = r["views_7d"] if r["views_7d"] is not None else (r["views_24h"] if r["views_24h"] is not None else r["views_live"])
+        fpv = r["fpv"]
+        if fpv is None and rf is not None and best_v and int(best_v) > 0:
+            fpv = round((int(rf) / int(best_v)) * 1000.0, 2)
+        fmt = r["reel_format"] or "standard"
+        ta = template_agg.setdefault(fmt, {"format": fmt, "total": 0, "done": 0, "views_sum": 0, "views_n": 0, "vs_sum": 0, "vs_n": 0, "fpv_sum": 0.0, "fpv_n": 0})
+        ta["total"] += 1
+        if r["status"] == "done":
+            ta["done"] += 1
+            if best_v is not None:
+                ta["views_sum"] += int(best_v)
+                ta["views_n"] += 1
+            best_vs = r["viral_score_7d"] if r["viral_score_7d"] is not None else r["viral_score_24h"]
+            if best_vs is not None:
+                ta["vs_sum"] += int(best_vs)
+                ta["vs_n"] += 1
+            if fpv is not None:
+                ta["fpv_sum"] += float(fpv)
+                ta["fpv_n"] += 1
+
         reels_out.append({
             "id": r["id"], "day": day, "date_display": _fmt_ddmmyyyy(day),
             "slot": r["slot"] or "", "reel_num": rnum, "reel_label": f"#{rnum:02d}",
             "line1": r["line1"] or "", "line2": r["line2"] or "", "topic": r["topic"] or "",
             "mood": r["mood"] or "", "bgm_file": r["bgm_file"] or "",
-            "reel_format": r["reel_format"] or "standard", "badge": badge,
+            "reel_format": fmt, "badge": badge,
+            "word_count": wc, "char_count": cc, "reading_grade": rg,
+            "reel_follows": rf, "account_net_delta": net_delta, "fpv": fpv,
             "status": r["status"] or "pending", "media_id": r["media_id"],
             "permalink": r["permalink"], "publish_at": r["publish_at"], "posted_at": r["posted_at"],
             "error": r["error"] or "",  # #170 error field for Mini App error viewer
@@ -1356,8 +1615,10 @@ def export_analytics_json(cfg, db, out_path=None):
                 "views": r["views_live"], "likes": r["likes_live"], "comments": r["comments_live"],
                 "shares": r["shares_live"], "saved": r["saved_live"], "reach": r["reach_live"],
                 "avg_watch_time_ms": r["avg_watch_time_ms"],  # #71
+                "follows": r["follows_live"], "reel_follows": rf, "fpv": fpv,
                 "followers_after": clean_f_after.get(r["id"], r["followers_live"]),
                 "follower_increase": clean_f_gain.get(r["id"], r["followers_gain_live"]),
+                "account_net_delta": clean_f_gain.get(r["id"], r["followers_gain_live"]),
                 "tracked_at": r["live_tracked_at"],
             },
             "metrics_24h": {
@@ -1367,8 +1628,11 @@ def export_analytics_json(cfg, db, out_path=None):
                 "shares": r["shares_24h"] if r["tracked_24h_at"] else r["shares_live"],
                 "saved": r["saved_24h"] if r["tracked_24h_at"] else r["saved_live"],
                 "reach": r["reach_24h"] if r["tracked_24h_at"] else r["reach_live"],
+                "follows": r["follows_24h"] if r["tracked_24h_at"] else r["follows_live"],
+                "reel_follows": rf, "fpv": fpv,
                 "followers_after": clean_f_after.get(r["id"], r["followers_24h"] if r["tracked_24h_at"] else r["followers_live"]),
                 "follower_increase": clean_f_gain.get(r["id"], r["followers_gain_24h"] if r["tracked_24h_at"] else r["followers_gain_live"]),
+                "account_net_delta": clean_f_gain.get(r["id"], r["followers_gain_24h"] if r["tracked_24h_at"] else r["followers_gain_live"]),
                 "viral_score": r["viral_score_24h"],
                 "is_live_preview": not bool(r["tracked_24h_at"]) and bool(r["live_tracked_at"]),
                 "tracked_at": r["tracked_24h_at"] or r["live_tracked_at"],
@@ -1376,13 +1640,16 @@ def export_analytics_json(cfg, db, out_path=None):
             "metrics_7d": {
                 "views": r["views_7d"], "likes": r["likes_7d"], "comments": r["comments_7d"],
                 "shares": r["shares_7d"], "saved": r["saved_7d"], "reach": r["reach_7d"],
+                "follows": r["follows_7d"], "reel_follows": rf, "fpv": fpv,
                 "followers_after": clean_f_after.get(r["id"], r["followers_7d"]) if r["tracked_7d_at"] else None,
                 "follower_increase": clean_f_gain.get(r["id"], r["followers_gain_7d"]) if r["tracked_7d_at"] else None,
+                "account_net_delta": clean_f_gain.get(r["id"], r["followers_gain_7d"]) if r["tracked_7d_at"] else None,
                 "viral_score": r["viral_score_7d"], "tracked_at": r["tracked_7d_at"],
             },
             "metrics_30d": {  # #77
                 "views": r["views_30d"], "likes": r["likes_30d"], "comments": r["comments_30d"],
                 "shares": r["shares_30d"], "saved": r["saved_30d"], "reach": r["reach_30d"],
+                "follows": r["follows_30d"], "reel_follows": rf, "fpv": fpv,
                 "viral_score": r["viral_score_30d"], "tracked_at": r["tracked_30d_at"],
             },
         })
@@ -1392,7 +1659,37 @@ def export_analytics_json(cfg, db, out_path=None):
             "status": r["status"], "views_24h": r["views_24h"], "views_7d": r["views_7d"],
         })
 
+    template_stats = []
+    for fmt, ta in template_agg.items():
+        template_stats.append({
+            "format": fmt,
+            "total": ta["total"],
+            "done": ta["done"],
+            "total_views": ta["views_sum"],
+            "avg_views": round(ta["views_sum"] / ta["views_n"], 1) if ta["views_n"] else 0,
+            "avg_viral_score": round(ta["vs_sum"] / ta["vs_n"], 1) if ta["vs_n"] else 0,
+            "avg_fpv": round(ta["fpv_sum"] / ta["fpv_n"], 2) if ta["fpv_n"] else 0.0,
+        })
+    template_stats.sort(key=lambda x: x["avg_views"], reverse=True)
+
+    topic_stats_rows = db.execute(
+        "SELECT topic, uses_total, uses_14d, avg_viral_score, last_used_at FROM topic_stats ORDER BY avg_viral_score DESC, uses_total DESC LIMIT 25"
+    ).fetchall()
+    topic_stats = [dict(tr) for tr in topic_stats_rows]
+
     latest_f = db_mod.kv_get(db, "latest_followers_count")
+    cur_followers_val = int(latest_f) if latest_f and latest_f.isdigit() else None
+    milestones = [10000, 100000, 1000000]
+    next_ms = next((m for m in milestones if cur_followers_val is None or cur_followers_val < m), 1000000)
+    vel_30d = None
+    eta_days = None
+    if cur_followers_val is not None and followers_30d_start is not None:
+        gained_30 = cur_followers_val - followers_30d_start
+        if gained_30 > 0:
+            vel_30d = round(gained_30 / 30.0, 2)
+            remaining = max(0, next_ms - cur_followers_val)
+            eta_days = int(round(remaining / vel_30d)) if vel_30d > 0 else None
+
     days_left = _token_days_left(db)
     ins_err = (db_mod.kv_get(db, "last_insights_error", "") or "").strip() or None
     payload = {
@@ -1401,10 +1698,19 @@ def export_analytics_json(cfg, db, out_path=None):
         "timezone": cfg.get("timezone", "Asia/Kolkata"),
         "generated_at": _utcnow_iso(), "last_post_at": last_post_at,
         "paused": db_mod.kv_get(db, "paused", "0") == "1",
-        "current_followers": int(latest_f) if latest_f and latest_f.isdigit() else None,
+        "current_followers": cur_followers_val,
         "token_days_left": days_left,
         "token_expiry_warning": (days_left is not None and days_left <= 10),
         "insights_error": ins_err,
+        "template_stats": template_stats,
+        "topic_stats": topic_stats,
+        "goal_tracker": {
+            "current_followers": cur_followers_val,
+            "milestones": milestones,
+            "next_milestone": next_ms,
+            "daily_velocity_30d": vel_30d,
+            "eta_days": eta_days,
+        },
         "reels": reels_out,
     }
     with open(out_path, "w", encoding="utf-8") as f:
@@ -1659,7 +1965,7 @@ def run_tick(cfg, quotes_file=None, dry=False):
         if os.path.exists(DB_PATH):
             shutil.copy(DB_PATH, path)
     if not dry:
-        state_pull()  # #151: raises on fetch failure to protect DB
+        state_pull(cfg=cfg)  # #151/#0805: raises on fetch failure or unrecoverable corruption
     db = db_mod.open_db(path)
     try:
         db.execute("UPDATE reels SET status='pending' WHERE status='processing'")

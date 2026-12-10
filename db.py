@@ -92,11 +92,30 @@ V9_COLUMNS = [
     ("followers_gain_30d", "INTEGER"),
     ("viral_score_30d", "INTEGER"),
     ("tracked_30d_at", "TEXT"),
-    # #130 #53 margins etc are render-side; kept here for completeness of metadata
+    # #0430 reach-weighted follower attribution + native follows insight
+    ("reel_follows", "INTEGER"),
+    ("fpv", "REAL"),
+    ("follows_live", "INTEGER"),
+    ("follows_24h", "INTEGER"),
+    ("follows_7d", "INTEGER"),
+    ("follows_30d", "INTEGER"),
+    # #0631 quote word-count & readability telemetry
+    ("word_count", "INTEGER"),
+    ("char_count", "INTEGER"),
+    ("reading_grade", "REAL"),
 ]
 
-# New v10 tables (#176 duplicate-caption guard, #180 command audit)
+# New v10 tables (#176 duplicate-caption guard, #180 command audit, #0630 topic fatigue)
 NEW_TABLES = [
+    """
+    CREATE TABLE IF NOT EXISTS topic_stats(
+      topic TEXT PRIMARY KEY,
+      uses_total INTEGER DEFAULT 0,
+      uses_14d INTEGER DEFAULT 0,
+      avg_viral_score REAL DEFAULT 0.0,
+      last_used_at TEXT
+    );
+    """,
     """
     CREATE TABLE IF NOT EXISTS caption_hashes(
       hash TEXT PRIMARY KEY,
@@ -135,11 +154,59 @@ def _migrate_db(db):
         logger.info("DB migrated: added missing v9/v10 columns to reels")
 
 
+def verify_sqlite_file(path):
+    """Run PRAGMA integrity_check on an existing SQLite file (#0805)."""
+    if not path or not os.path.exists(path):
+        return False
+    con = None
+    try:
+        con = sqlite3.connect(path, timeout=15)
+        row = con.execute("PRAGMA integrity_check").fetchone()
+        return bool(row and str(row[0]).lower() == "ok")
+    except Exception as e:
+        logger.warning("SQLite integrity check failed for %s: %s", path, e)
+        return False
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+
+def checkpoint_wal(path=None):
+    """Flush WAL frames into main DB file cleanly before committing (#0804)."""
+    target = path or DB_PATH
+    if not target or not os.path.exists(target):
+        return
+    con = None
+    try:
+        con = sqlite3.connect(target, timeout=15)
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        con.commit()
+    except Exception as e:
+        logger.warning("WAL checkpoint skipped for %s: %s", target, e)
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+
 def open_db(path=None):
     path = path or DB_PATH
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     db = sqlite3.connect(path, timeout=30)
     db.row_factory = sqlite3.Row
+    try:
+        chk = db.execute("PRAGMA integrity_check").fetchone()
+        if not chk or str(chk[0]).lower() != "ok":
+            raise sqlite3.DatabaseError(f"PRAGMA integrity_check failed: {chk}")
+        db.execute("PRAGMA journal_mode=WAL")
+    except Exception:
+        db.close()
+        raise
     db.executescript(SCHEMA)
     _migrate_db(db)
     for stmt in NEW_TABLES:

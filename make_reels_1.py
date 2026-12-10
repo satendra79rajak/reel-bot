@@ -73,6 +73,42 @@ FONT_BOLD = _pick_font(BRAND["fonts"]["bold"], BRAND["fonts"]["medium"], BRAND["
 EMOJI_CANDIDATES = [_res_path(p) for p in BRAND["fonts"]["emoji_candidates"]]
 EMOJI_FONT_PATH = next((p for p in EMOJI_CANDIDATES if p and os.path.exists(p)), "")
 
+_ASSETS_CHECKED = False
+
+
+def _check_assets(raise_on_error=True):
+    """Preflight verification for required typography fonts, BGM & configs (#0101)."""
+    global _ASSETS_CHECKED
+    errors = []
+    font_map = {
+        "bold": BRAND["fonts"]["bold"],
+        "medium": BRAND["fonts"]["medium"],
+        "regular": BRAND["fonts"]["regular"],
+    }
+    for role, rel in font_map.items():
+        path = _res_path(rel)
+        if not path or not os.path.exists(path):
+            errors.append(f"Missing {role} font: {rel}")
+            continue
+        try:
+            ImageFont.truetype(path, 32)
+        except Exception as e:
+            errors.append(f"Unreadable {role} font ({rel}): {e}")
+
+    bgm_dir = _res_path("bgm")
+    has_bgm = (
+        os.path.isdir(bgm_dir)
+        and any(f.lower().endswith(".mp3") for f in os.listdir(bgm_dir))
+    ) or os.path.exists(_res_path("bgm.mp3"))
+    if not has_bgm:
+        errors.append("No BGM .mp3 files found in bgm/ or bgm.mp3")
+
+    if errors and raise_on_error:
+        raise FileNotFoundError("Asset preflight failed: " + "; ".join(errors))
+    if not errors:
+        _ASSETS_CHECKED = True
+    return errors
+
 MOOD_PALETTES = BRAND["colors"]["mood_palettes"]
 RENDER_CFG = BRAND["render"]
 AUDIO_CFG = BRAND["audio"]
@@ -414,7 +450,7 @@ def pick_hashtags(topic, mood, format_type):
 AVOID_RECENT = 15  # only last 12-15 quotes in prompt (#116)
 
 
-def get_12_quotes(topic, avoid=None, winner_hooks=None, occasion=None):
+def get_12_quotes(topic, avoid=None, winner_hooks=None, occasion=None, word_range=None):
     avoid_text = ""
     if avoid:
         avoid_text = (
@@ -452,6 +488,10 @@ def get_12_quotes(topic, avoid=None, winner_hooks=None, occasion=None):
     for fmt, w in format_weights.items():
         formats_list.extend([fmt] * int(w * 20))
 
+    word_guidance = "10-18 (standard)"
+    if isinstance(word_range, (list, tuple)) and len(word_range) == 2:
+        word_guidance = f"{word_range[0]}-{word_range[1]} (historically optimal on this page)"
+
     prompt = f"""
 Topic: "{topic}"
 {occasion_text}{winner_text}{avoid_text}
@@ -468,7 +508,7 @@ Each quote must have EXACTLY these fields (strict JSON):
 - polarizing: true/false (20% true for hot takes #67)
 
 Constraints:
-- Total words 10-18 (standard), 5-8 (micro format #189)
+- Total words {word_guidance}, 5-8 (micro format #189)
 - NO Devanagari script (#114)
 - NO banned hashtags: {", ".join(BANNED_TAGS)}
 - Distinct emotional tone per quote
@@ -1076,6 +1116,8 @@ def make_carousel5_mp4(slide_paths, audio_path, output_mp4, dur):
 def render_full_reel(line1, line2, output_mp4, topic="", mood=None, bgm_path=None,
                      tag_text="REMINDER #01", reel_format="standard"):
     """Main entry: renders reel based on format."""
+    if not _ASSETS_CHECKED:
+        _check_assets(raise_on_error=True)
     audio = bgm_path or pick_bgm(topic=topic, mood=mood)
     if not audio or not os.path.exists(audio):
         raise RuntimeError("BGM audio file not found.")

@@ -1,0 +1,55 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Set up Node.js (for Mini App JS check)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Python bytecode compile check
+        run: python -m compileall -q .
+
+      - name: Ruff lint (errors & undefined names)
+        run: ruff check --select E9,F63,F7,F82 .
+
+      - name: Preflight asset & config check
+        run: python scripts/preflight.py
+
+      - name: Mini App HTML/JS syntax check
+        run: |
+          node -e '
+          const fs = require("fs");
+          const html = fs.readFileSync("index.html", "utf8");
+          const m = html.match(/<script>([\s\S]*?)<\/script>/);
+          if (!m) process.exit(1);
+          new Function(m[1]);
+          console.log("index.html inline script syntax OK");
+          '
+
+      - name: Run unit tests
+        run: pytest -v

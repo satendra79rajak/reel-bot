@@ -23,7 +23,7 @@ import time
 
 import requests
 
-from logging_setup import logger
+from logging_setup import logger, redact_secrets
 import db as _db
 
 
@@ -78,7 +78,8 @@ def _notify_telegram(cfg, text, chat_id=None, attach_btn=False):
 
 
 def notify(cfg, text, chat_id=None, attach_btn=False):
-    text = f"{text}\n(reelbot v10-autopilot)"
+    clean = redact_secrets(text)
+    text = f"{clean}\n(reelbot v10-autopilot)"
     logger.info("[ALERT] %s", text[:200])
     return _notify_telegram(cfg, text, chat_id=chat_id, attach_btn=attach_btn)
 

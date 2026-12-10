@@ -221,12 +221,94 @@
       white-space: nowrap;
       margin-top: 4px;
       width: fit-content;
+      cursor: pointer;
     }
     .token-badge.show { display: inline-flex; }
     .token-badge.critical {
       background: var(--red-soft);
       color: var(--red);
       border-color: rgba(239, 68, 68, 0.4);
+    }
+
+    /* Goal Tracker (#0936) */
+    .goal-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .goal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 600;
+      margin-bottom: 6px;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .goal-bar-track {
+      width: 100%;
+      height: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .goal-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--green));
+      border-radius: 999px;
+      transition: width 0.4s ease;
+    }
+    .goal-sub {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      margin-top: 5px;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Template Gallery (#0935) */
+    .template-toggle-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .template-gallery {
+      display: none;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .template-gallery.open { display: grid; }
+    .template-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .template-card:hover, .template-card.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .template-preview {
+      font-size: 10px;
+      color: var(--text-muted);
+      border: 1px dashed var(--border-strong);
+      border-radius: 6px;
+      padding: 5px 6px;
+      margin: 5px 0;
+      background: var(--surface);
+      line-height: 1.35;
     }
 
     .refreshing-indicator {
@@ -1176,7 +1258,7 @@
             <span id="sourceBadge" class="status-pill demo">Demo</span>
           </div>
           <div class="brand-sub" id="lastSyncText">Syncing analytics...</div>
-          <div id="tokenBadge" class="token-badge" title="Telegram me /settoken bhej kar renew karo"></div>
+          <div id="tokenBadge" class="token-badge" role="button" tabindex="0" title="Tap for 1-step IG Token renewal guide"></div>
         </div>
       </div>
       <div class="header-actions">
@@ -1205,6 +1287,19 @@
       <div class="kpi-card">
         <div class="kpi-label"><span>Followers Gain</span><span id="kpiFollowersNow"></span></div>
         <div class="kpi-value positive" id="kpiFollowers">--</div>
+      </div>
+    </section>
+
+    <!-- Goal Tracker Progress Bar (#0936) -->
+    <section class="goal-card" aria-label="Follower Goal Tracker" id="goalTrackerCard">
+      <div class="goal-head">
+        <span id="goalTitle">🎯 Milestone: -- / 10,000 Followers</span>
+        <span id="goalPct">0%</span>
+      </div>
+      <div class="goal-bar-track"><div class="goal-bar-fill" id="goalBarFill"></div></div>
+      <div class="goal-sub">
+        <span id="goalVelocity">30d Velocity: --</span>
+        <span id="goalEta">ETA: --</span>
       </div>
     </section>
 
@@ -1238,7 +1333,12 @@
         <button class="sort-pill" data-sort="followers_desc" type="button">Highest Followers Gained</button>
       </div>
 
-      <!-- Format Comparison Strip -->
+      <!-- Format Comparison & Template Gallery (#0935) -->
+      <div class="template-toggle-bar">
+        <span style="font-size:11.5px;font-weight:600;color:var(--text-muted);">Templates &amp; Avg Performance</span>
+        <button id="toggleTemplateGalleryBtn" class="quick-link" type="button" style="margin:0;">🎨 Template Gallery</button>
+      </div>
+      <div class="template-gallery" id="templateGallery" aria-label="Template Gallery"></div>
       <div class="format-comparison" aria-label="Format Comparison">
         <div class="format-row">
           <span class="format-pill" data-format="standard">Standard</span>
@@ -1342,6 +1442,28 @@
       <div class="modal-footer">
         <button id="cancelDateBtn" class="btn-secondary" type="button">Cancel</button>
         <button id="applyDateBtn" class="btn-primary" type="button">Apply Filter</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Token Renewal Guide Modal (#0903) -->
+  <div class="modal-backdrop" id="tokenModal" aria-hidden="true">
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="tokenModalTitle">
+      <div class="modal-head">
+        <div class="modal-title" id="tokenModalTitle">🔑 IG Token Renewal Guide</div>
+        <button id="closeTokenModalBtn" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+      <div style="font-size:12.5px; line-height:1.55; margin-bottom:12px;">
+        <p id="tokenModalStatus" style="margin-bottom:8px; font-weight:600;"></p>
+        <ol style="padding-left:18px; display:flex; flex-direction:column; gap:6px; color:var(--text-muted);">
+          <li>Meta Developers → Instagram Graph API / API Setup se naya long-lived token copy karein.</li>
+          <li>Niche button dabake Telegram bot chat me <code>/settoken YOUR_NEW_TOKEN</code> bhej dein.</li>
+          <li>Optional backup: GitHub Repo Settings → Secrets → <code>IG_ACCESS_TOKEN</code> update karein.</li>
+        </ol>
+      </div>
+      <div class="modal-footer">
+        <button id="copySetTokenBtn" class="btn-secondary" type="button">Copy /settoken</button>
+        <button id="openBotTokenBtn" class="btn-primary" type="button">Open Bot Chat</button>
       </div>
     </div>
   </div>
@@ -1631,6 +1753,9 @@
             card.classList.toggle("active", state.filterFormat === fmt);
           }
         });
+        document.querySelectorAll(".format-pill").forEach((p) => {
+          p.classList.toggle("active", p.dataset.format === state.filterFormat);
+        });
       }
 
       function updateMoodKPIs(filteredReels) {
@@ -1751,14 +1876,15 @@
         }
       }
 
-      function renderFollowerCell(val) {
+      function renderFollowerCell(val, tooltipText) {
+        const titleAttr = tooltipText ? ` title="${escapeHtml(tooltipText)}"` : "";
         if (val === null || val === undefined) {
-          return `<span class="metric-pending">--</span>`;
+          return `<span class="metric-pending"${titleAttr}>--</span>`;
         }
         const n = Number(val);
-        if (n > 0) return `<span class="follower-badge pos">+${n}</span>`;
-        if (n < 0) return `<span class="follower-badge neg">${n}</span>`;
-        return `<span class="follower-badge zero">0</span>`;
+        if (n > 0) return `<span class="follower-badge pos"${titleAttr}>+${n}</span>`;
+        if (n < 0) return `<span class="follower-badge neg"${titleAttr}>${n}</span>`;
+        return `<span class="follower-badge zero"${titleAttr}>0</span>`;
       }
 
       function renderRowHtml(r) {
@@ -1776,7 +1902,18 @@
         const fAfter = m.followers_after !== null && m.followers_after !== undefined
           ? Number(m.followers_after).toLocaleString("en-IN") : "--";
 
-        // Format badge badge
+        // #0906 dual follower tracking: reel-attributed follows vs account net delta + FPV
+        const netDelta = (m.account_net_delta !== null && m.account_net_delta !== undefined)
+          ? m.account_net_delta : m.follower_increase;
+        const reelFollows = (m.reel_follows !== null && m.reel_follows !== undefined)
+          ? m.reel_follows
+          : ((r.reel_follows !== null && r.reel_follows !== undefined) ? r.reel_follows : netDelta);
+        const fpvVal = (m.fpv !== null && m.fpv !== undefined)
+          ? m.fpv
+          : ((r.fpv !== null && r.fpv !== undefined) ? r.fpv : null);
+        const fTooltip = `Reel Follows: ${reelFollows ?? "--"} | Net Account Delta: ${netDelta ?? "--"} | FPV: ${fpvVal ?? "--"}/1k views`;
+
+        // Format badge
         let badgeHtml = "";
         if (r.badge === "REMIX") {
           badgeHtml = '<span class="detail-pill" style="background:var(--amber-soft);color:var(--amber);padding:2px 6px;border-radius:6px;font-size:10px;">REMIX</span>';
@@ -1788,6 +1925,7 @@
 
         const watchTxt = (m.avg_watch_time_ms !== null && m.avg_watch_time_ms !== undefined)
           ? `${m.avg_watch_time_ms}ms` : "--";
+        const wcTxt = r.word_count ? `${r.word_count}w` : "--";
         const errPill = r.error
           ? `<span class="detail-pill" style="background:var(--red-soft);color:var(--red);border-color:rgba(239,68,68,0.35);">Error: <strong>${escapeHtml(r.error)}</strong></span>`
           : "";
@@ -1799,7 +1937,7 @@
             <div class="${vTxt === "--" ? "metric-pending" : ""}">${vTxt}</div>
             <div class="${lTxt === "--" ? "metric-pending" : ""}">${lTxt}</div>
             <div class="${cTxt === "--" ? "metric-pending" : ""}">${cTxt}</div>
-            <div>${renderFollowerCell(m.follower_increase)}</div>
+            <div>${renderFollowerCell(reelFollows, fTooltip)}</div>
             <div class="row-meta-strip">
               ${badgeHtml}
               <span class="detail-pill" style="background:var(--surface);border:1px solid var(--border);color:var(--text-muted);padding:2px 6px;border-radius:6px;font-size:10px;">${escapeHtml(r.reel_format || "standard")}</span>
@@ -1814,7 +1952,9 @@
               <span class="detail-pill">Reach: <strong>${fmtNum(m.reach)}</strong></span>
               <span class="detail-pill">Shares: <strong>${fmtNum(m.shares)}</strong></span>
               <span class="detail-pill">Saved: <strong>${fmtNum(m.saved)}</strong></span>
-              <span class="detail-pill">Followers: <strong>${fBefore} → ${fAfter}</strong></span>
+              <span class="detail-pill">Reel Follows: <strong>${reelFollows !== null && reelFollows !== undefined ? `+${reelFollows}` : "--"}</strong>${fpvVal !== null && fpvVal !== undefined ? ` (${fpvVal}/1k)` : ""}</span>
+              <span class="detail-pill">Account Net Delta: <strong>${netDelta !== null && netDelta !== undefined ? (netDelta >= 0 ? `+${netDelta}` : netDelta) : "--"}</strong> (${fBefore} → ${fAfter})</span>
+              <span class="detail-pill">Words: <strong>${wcTxt}</strong></span>
               ${errPill}
             </div>
             <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
@@ -1931,6 +2071,101 @@
         }
       }
 
+      const TEMPLATE_PREVIEWS = {
+        standard: { title: "Standard", preview: "Top line setup<br/><strong>Accent punchline</strong>" },
+        split: { title: "Split", preview: "Part 1: Setup →<br/><strong>Part 2: Reveal</strong>" },
+        list3: { title: "List3", preview: "• Rule 1 • Rule 2<br/><strong>• Rule 3</strong>" },
+        carousel5: { title: "Carousel", preview: "Slide 1/5 Hook →<br/><strong>4 Value Slides</strong>" },
+        question: { title: "Question", preview: "Poll / Fill Blank<br/><strong>[ _ _ _ _ _ ]</strong>" },
+      };
+
+      function renderGoalTracker() {
+        const gt = (state.data && state.data.goal_tracker) || {};
+        const curF = gt.current_followers ?? (state.data ? state.data.current_followers : null);
+        const nextMs = gt.next_milestone || 10000;
+        const pct = (curF !== null && curF !== undefined && nextMs > 0)
+          ? Math.min(100, Math.round((Number(curF) / nextMs) * 1000) / 10)
+          : 0;
+        const curTxt = (curF !== null && curF !== undefined) ? Number(curF).toLocaleString("en-IN") : "--";
+        document.getElementById("goalTitle").textContent =
+          `🎯 Milestone: ${curTxt} / ${Number(nextMs).toLocaleString("en-IN")} Followers`;
+        document.getElementById("goalPct").textContent = `${pct}%`;
+        document.getElementById("goalBarFill").style.width = `${pct}%`;
+
+        const vel = gt.daily_velocity_30d;
+        const eta = gt.eta_days;
+        document.getElementById("goalVelocity").textContent =
+          (vel !== null && vel !== undefined) ? `30d Velocity: +${vel}/day` : "30d Velocity: building baseline";
+        document.getElementById("goalEta").textContent =
+          (eta !== null && eta !== undefined) ? `ETA: ~${eta} day${eta === 1 ? "" : "s"}` : "ETA: --";
+      }
+
+      function renderTemplateGallery(dateFiltered) {
+        const el = document.getElementById("templateGallery");
+        if (!el) return;
+        const backendStats = (state.data && Array.isArray(state.data.template_stats)) ? state.data.template_stats : null;
+        const byFmt = new Map();
+        Object.keys(TEMPLATE_PREVIEWS).forEach((k) => {
+          byFmt.set(k, { format: k, done: 0, total: 0, viewsSum: 0, viewsN: 0, fpvSum: 0, fpvN: 0 });
+        });
+        (dateFiltered || []).forEach((r) => {
+          const f = r.reel_format || "standard";
+          if (!byFmt.has(f)) byFmt.set(f, { format: f, done: 0, total: 0, viewsSum: 0, viewsN: 0, fpvSum: 0, fpvN: 0 });
+          const st = byFmt.get(f);
+          st.total += 1;
+          if (r.status === "done") st.done += 1;
+          const m = getMetricObj(r);
+          if (m.views !== null && m.views !== undefined) { st.viewsSum += Number(m.views); st.viewsN += 1; }
+          if (m.fpv !== null && m.fpv !== undefined) { st.fpvSum += Number(m.fpv); st.fpvN += 1; }
+        });
+
+        let html = "";
+        byFmt.forEach((st, fmt) => {
+          const meta = TEMPLATE_PREVIEWS[fmt] || { title: fmt, preview: fmt };
+          const bStat = backendStats ? backendStats.find((s) => s.format === fmt) : null;
+          const avgViews = st.viewsN ? Math.round(st.viewsSum / st.viewsN) : (bStat ? Math.round(bStat.avg_views || 0) : 0);
+          const avgFpv = st.fpvN ? (st.fpvSum / st.fpvN).toFixed(1) : (bStat && bStat.avg_fpv ? Number(bStat.avg_fpv).toFixed(1) : "--");
+          const activeCls = state.filterFormat === fmt ? " active" : "";
+          html += `
+            <div class="template-card${activeCls}" data-format="${escapeHtml(fmt)}">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;font-weight:700;">
+                <span>${escapeHtml(meta.title)}</span>
+                <span style="color:var(--text-muted);font-size:10px;">${st.done}/${st.total} done</span>
+              </div>
+              <div class="template-preview">${meta.preview}</div>
+              <div style="font-size:10.5px;color:var(--text-muted);display:flex;justify-content:space-between;">
+                <span>Avg: <strong>${fmtNum(avgViews)}</strong></span>
+                <span>FPV: <strong>${avgFpv}</strong></span>
+              </div>
+            </div>
+          `;
+        });
+        el.innerHTML = html;
+      }
+
+      function openTokenModal() {
+        const days = state.data ? state.data.token_days_left : null;
+        const stEl = document.getElementById("tokenModalStatus");
+        if (stEl) {
+          stEl.textContent = (days !== null && days !== undefined)
+            ? `Token Status: ${days} day(s) remaining before expiry.`
+            : "Token expiry timestamp will populate after next live sync.";
+        }
+        const m = document.getElementById("tokenModal");
+        if (m) {
+          m.classList.add("open");
+          m.setAttribute("aria-hidden", "false");
+        }
+      }
+
+      function closeTokenModal() {
+        const m = document.getElementById("tokenModal");
+        if (m) {
+          m.classList.remove("open");
+          m.setAttribute("aria-hidden", "true");
+        }
+      }
+
       function renderAll() {
         if (state.data && state.data.account) {
           document.getElementById("accountName").textContent = state.data.account;
@@ -1939,7 +2174,7 @@
         const dLeft = state.data ? state.data.token_days_left : null;
         if (tBadge && dLeft !== null && dLeft !== undefined && Number(dLeft) <= 10) {
           const days = Math.max(0, Number(dLeft));
-          tBadge.textContent = `🔑 IG Token: Active (${days} day${days === 1 ? "" : "s"} left)`;
+          tBadge.textContent = `🔑 IG Token: Active (${days} day${days === 1 ? "" : "s"} left) • Renew ›`;
           tBadge.classList.add("show");
           tBadge.classList.toggle("critical", days <= 3);
         } else if (tBadge) {
@@ -1958,8 +2193,10 @@
         }
         const dateFiltered = getDateFilteredReels();
         renderKPIs(dateFiltered);
+        renderGoalTracker();
         updateFormatKPIs(dateFiltered);
         updateMoodKPIs(dateFiltered);
+        renderTemplateGallery(dateFiltered);
         renderHeatmap(dateFiltered);
         const filtered = getFilteredReels(dateFiltered);
         renderTable(filtered);
@@ -2120,6 +2357,48 @@
             });
             renderAll();
           });
+        });
+
+        // Token Renewal Guide (#0903)
+        const tBadge = document.getElementById("tokenBadge");
+        if (tBadge) {
+          tBadge.addEventListener("click", openTokenModal);
+          tBadge.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openTokenModal(); }
+          });
+        }
+        document.getElementById("closeTokenModalBtn").addEventListener("click", closeTokenModal);
+        document.getElementById("tokenModal").addEventListener("click", (e) => {
+          if (e.target.id === "tokenModal") closeTokenModal();
+        });
+        document.getElementById("copySetTokenBtn").addEventListener("click", () => {
+          const cmd = "/settoken ";
+          try { navigator.clipboard.writeText(cmd).catch(() => {}); } catch (_) {}
+          showToast("Copied '/settoken ' — paste your new token right after it!");
+        });
+        document.getElementById("openBotTokenBtn").addEventListener("click", () => {
+          const botUser = (state.data && state.data.bot_username) ? state.data.bot_username.replace(/^@/, "") : "";
+          if (botUser && tg && typeof tg.openTelegramLink === "function") {
+            tg.openTelegramLink(`https://t.me/${botUser}`);
+          } else if (botUser) {
+            window.open(`https://t.me/${botUser}`, "_blank", "noopener");
+          } else {
+            showToast("Open your Telegram bot chat and send /settoken <NEW_TOKEN>");
+          }
+        });
+
+        // Template Gallery toggle + card click (#0935)
+        document.getElementById("toggleTemplateGalleryBtn").addEventListener("click", () => {
+          const gal = document.getElementById("templateGallery");
+          if (!gal) return;
+          gal.classList.toggle("open");
+        });
+        document.getElementById("templateGallery").addEventListener("click", (e) => {
+          const card = e.target.closest(".template-card");
+          if (!card || !card.dataset.format) return;
+          haptic("select");
+          state.filterFormat = state.filterFormat === card.dataset.format ? "" : card.dataset.format;
+          renderAll();
         });
 
         // Date filter triggers (Top pill + Excel Date column header)

@@ -20,7 +20,7 @@ on:
 
 concurrency:
   group: reels-autopilot
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -92,14 +92,21 @@ jobs:
           cache: pip
 
       - name: Install dependencies
+        timeout-minutes: 5
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Preflight asset & config check
+        timeout-minutes: 2
+        run: python scripts/preflight.py
+
       - name: Tick (dry-run)
         if: ${{ inputs.dry_run == 'true' }}
+        timeout-minutes: 10
         run: python main.py tick --dry-run
 
       - name: Tick (live run)
         if: ${{ inputs.dry_run != 'true' }}
+        timeout-minutes: 12
         run: python main.py tick

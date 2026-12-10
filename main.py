@@ -40,6 +40,10 @@ def release_lock():
 
 def cmd_tick(args):
     print(f"main.py {mm.VERSION}")
+    from scripts.preflight import run_preflight
+    pf_errors = run_preflight(strict_env=False)
+    if pf_errors:
+        raise RuntimeError("Preflight check failed: " + "; ".join(pf_errors))
     cfg = cfg_mod.load_config()
     # cloudinary_secret only needed for real publishing; dry-run verifies wiring only.
     if not args.dry_run:

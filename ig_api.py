@@ -332,14 +332,14 @@ def _is_permission_error(err):
 
 
 def fetch_media_metrics(cfg, token, media_id):
-    """Fetch views/likes/comments/shares/saved/reach/permalink plus #71 avg
-    watch time. Caches the working insight metric name in kv (#19)."""
+    """Fetch views/likes/comments/shares/saved/reach/follows/permalink plus #71 avg
+    watch time. Retries fallback view aliases when views==0 (#0430, retry-on-zero)."""
     from db import kv_get, kv_set
 
     out = {
         "views": None, "likes": None, "comments": None,
         "shares": None, "saved": None, "reach": None,
-        "avg_watch_time_ms": None,
+        "follows": None, "avg_watch_time_ms": None,
         "permalink": None, "insights_error": None,
     }
     try:
@@ -384,11 +384,13 @@ def fetch_media_metrics(cfg, token, media_id):
             for item in ins.get("data", []):
                 val = _extract_insight_val(item)
                 if val is not None:
-                    out["views"] = val
+                    if out["views"] is None or val > out["views"]:
+                        out["views"] = val
                     break
             if out["views"] is not None:
                 views_err = None
-                break
+                if out["views"] > 0:
+                    break
         except TokenError:
             raise
         except Exception as e:
@@ -399,11 +401,11 @@ def fetch_media_metrics(cfg, token, media_id):
                 perm_blocked = True
                 break
 
-    if out["views"] is None and not perm_blocked:
+    if out["views"] in (None, 0) and not perm_blocked:
         try:
             mv = ig_request("GET", cfg, token, f"{media_id}", params={"fields": "view_count"})
             vc = _to_int(mv.get("view_count"))
-            if vc is not None:
+            if vc is not None and (out["views"] is None or vc > out["views"]):
                 out["views"] = vc
                 views_err = None
         except TokenError:
@@ -447,6 +449,22 @@ def fetch_media_metrics(cfg, token, media_id):
                 val = _extract_insight_val(item)
                 if val is not None:
                     out["avg_watch_time_ms"] = val
+                    break
+        except TokenError:
+            raise
+        except Exception:
+            pass
+
+        # #0430 optional direct follows gained from this reel
+        try:
+            ins_fol = ig_request(
+                "GET", cfg, token, f"{media_id}/insights",
+                params={"metric": "follows"},
+            )
+            for item in ins_fol.get("data", []):
+                val = _extract_insight_val(item)
+                if val is not None:
+                    out["follows"] = val
                     break
         except TokenError:
             raise
