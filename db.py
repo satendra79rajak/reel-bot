@@ -176,6 +176,22 @@ NEW_TABLES = [
     );
     """,
     """
+    CREATE TABLE IF NOT EXISTS platform_posts(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      reel_id INTEGER,
+      platform TEXT,
+      remote_id TEXT,
+      permalink TEXT,
+      status TEXT DEFAULT 'pending',
+      views INTEGER DEFAULT 0,
+      likes INTEGER DEFAULT 0,
+      comments INTEGER DEFAULT 0,
+      published_at TEXT,
+      error TEXT,
+      UNIQUE(reel_id, platform)
+    );
+    """,
+    """
     CREATE TABLE IF NOT EXISTS topic_stats(
       topic TEXT PRIMARY KEY,
       uses_total INTEGER DEFAULT 0,

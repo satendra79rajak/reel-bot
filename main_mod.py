@@ -32,6 +32,8 @@ import ig_api as ig_mod
 import telegram_bot as tg_mod
 import make_reels_1 as mr_mod
 import core.learning as brain
+from publishers import ALL_PUBLISHERS
+from publishers.media_host import MediaHost
 
 VERSION = "v10-autopilot"
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -1836,6 +1838,13 @@ def export_analytics_json(cfg, db, out_path=None):
         ).fetchall()
     ]
 
+    plat_rows = db.execute(
+        "SELECT platform, COUNT(*) posts, COALESCE(SUM(views),0) v FROM platform_posts WHERE status='done' GROUP BY platform"
+    ).fetchall()
+    by_platform = {pr["platform"]: {"posts": pr["posts"], "views": pr["v"]} for pr in plat_rows}
+    ig_total_views = sum((r["views_7d"] or r["views_24h"] or r["views_live"] or 0) for r in db.execute("SELECT views_live, views_24h, views_7d FROM reels WHERE status='done'").fetchall())
+    total_cross_views = ig_total_views + sum(p["views"] for p in by_platform.values())
+
     days_left = _token_days_left(db)
     ins_err = (db_mod.kv_get(db, "last_insights_error", "") or "").strip() or None
     payload = {
@@ -1862,6 +1871,11 @@ def export_analytics_json(cfg, db, out_path=None):
             "power_words": brain.mine_power_words(db, limit=12),
             "autopsy": autopsy_obj,
             "superfans": superfans_list,
+        },
+        "omnichannel_summary": {
+            "ig_views": ig_total_views,
+            "platforms": by_platform,
+            "total_cross_platform_views": total_cross_views,
         },
         "upcoming_queue": upcoming_queue,
         "reels": reels_out,
@@ -2103,6 +2117,72 @@ def _sync_profile_paths(cfg):
     db_mod.DB_PATH = DB_PATH
 
 
+def syndicate_cross_platform(cfg, db, dry=False):
+    """Staggered 5-platform syndication (+2h YT, +4h FB/Threads, winners->Pinterest/LinkedIn) (#0509)."""
+    if dry:
+        return 0
+    active = [p for p, pub in ALL_PUBLISHERS.items() if pub.is_configured(cfg)]
+    if not active:
+        return 0
+    now = _utcnow()
+    cutoff = _utcnow_iso_minus_days(7)
+    rows = db.execute(
+        "SELECT * FROM reels WHERE status='done' AND posted_at >= ? ORDER BY posted_at DESC LIMIT 12",
+        (cutoff,),
+    ).fetchall()
+    if not rows:
+        return 0
+
+    med_row = db.execute(
+        "SELECT AVG(COALESCE(views_24h, views_live, 0)) m FROM reels WHERE status='done' AND COALESCE(views_24h, views_live) IS NOT NULL"
+    ).fetchone()
+    median_v = float(med_row["m"]) if med_row and med_row["m"] else 300.0
+    delays_hours = {"youtube": 2.0, "facebook": 4.0, "threads": 4.0, "pinterest": 12.0, "linkedin": 24.0}
+    syndicated = 0
+
+    for row in rows:
+        age_h = (now - _parse_utc(row["posted_at"])).total_seconds() / 3600.0 if row["posted_at"] else 0.0
+        views = float(row["views_7d"] or row["views_24h"] or row["views_live"] or 0)
+        pending_plats = []
+        for plat in active:
+            if age_h < delays_hours.get(plat, 2.0):
+                continue
+            if plat in ("pinterest", "linkedin") and views < median_v * 2.0:
+                continue
+            already = db.execute(
+                "SELECT status FROM platform_posts WHERE reel_id=? AND platform=?",
+                (row["id"], plat),
+            ).fetchone()
+            if not already:
+                pending_plats.append(plat)
+        if not pending_plats:
+            continue
+
+        with tempfile.TemporaryDirectory() as td:
+            mp4_path, _ = render_reel(row, td)
+            up = MediaHost.upload(cfg, mp4_path, f"synd_{row['id']}_{int(time.time())}", resource_type="video")
+            try:
+                for plat in pending_plats:
+                    res = ALL_PUBLISHERS[plat].publish(row, up.get("url", ""), cfg, db=db, local_video_path=mp4_path)
+                    if res.get("ok"):
+                        db.execute(
+                            "INSERT OR REPLACE INTO platform_posts(reel_id, platform, remote_id, permalink, status, published_at) "
+                            "VALUES(?,?,?,?,'done',?)",
+                            (row["id"], plat, res.get("remote_id", ""), res.get("permalink", ""), _utcnow_iso()),
+                        )
+                        syndicated += 1
+                    elif not res.get("skipped"):
+                        db.execute(
+                            "INSERT OR REPLACE INTO platform_posts(reel_id, platform, status, error, published_at) "
+                            "VALUES(?,?,'failed',?,?)",
+                            (row["id"], plat, res.get("error", ""), _utcnow_iso()),
+                        )
+                    db.commit()
+            finally:
+                MediaHost.cleanup(cfg, up, resource_type="video")
+    return syndicated
+
+
 # --------------------------------------------------------------------- main tick
 def run_tick(cfg, quotes_file=None, dry=False):
     global _SHUTDOWN
@@ -2162,6 +2242,10 @@ def run_tick(cfg, quotes_file=None, dry=False):
             engagement_decay_alert(cfg, db, dry=False)  # #150
             weekly_telegram_backup(cfg, db, dry=False)
             sunday_best_of(cfg, db, dry=False)      # #149
+            try:
+                syndicate_cross_platform(cfg, db, dry=False)  # Phase 4
+            except Exception as e:
+                logger.warning("Cross-platform syndication skip: %s", str(e)[:180])
             db_mod.prune(db, cfg["retention_days"])  # #153 replied_comments prune
             export_analytics_json(cfg, db)
     finally:

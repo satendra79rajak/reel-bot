@@ -84,6 +84,21 @@ ENV_MAP = {
     "LOCATION_ID": "location_id",
     "TELEGRAM_CHANNEL_ID": "telegram_channel_id",
     "REELBOT_LOG_LEVEL": "reelbot_log_level",
+    # Phase 4 optional multi-platform credentials
+    "YT_CLIENT_ID": "yt_client_id",
+    "YT_CLIENT_SECRET": "yt_client_secret",
+    "YT_REFRESH_TOKEN": "yt_refresh_token",
+    "FB_PAGE_ID": "fb_page_id",
+    "FB_PAGE_TOKEN": "fb_page_token",
+    "THREADS_USER_ID": "threads_user_id",
+    "THREADS_TOKEN": "threads_token",
+    "PINTEREST_TOKEN": "pinterest_token",
+    "PINTEREST_BOARD_ID": "pinterest_board_id",
+    "LINKEDIN_ACCESS_TOKEN": "linkedin_access_token",
+    "LINKEDIN_AUTHOR_URN": "linkedin_author_urn",
+    "R2_ENDPOINT": "r2_endpoint",
+    "R2_BUCKET": "r2_bucket",
+    "R2_PUBLIC_URL": "r2_public_url",
 }
 
 
