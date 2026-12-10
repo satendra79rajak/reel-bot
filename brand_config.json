@@ -4,7 +4,7 @@
   "canvas": {
     "width": 1080,
     "height": 1920,
-    "fps": 60,
+    "fps": 30,
     "safe_band_top": 420,
     "safe_band_bottom": 1450,
     "margins": {
@@ -94,24 +94,37 @@
     }
   },
   "audio": {
-    "loudnorm": "I=-14:TP=-1.5:LRA=11",
+    "loudnorm": "I=-14:TP=-1.0:LRA=11",
     "bitrate": "128k",
     "maxrate": "6M",
     "bufsize": "12M",
-    "fade_in_duration": 1.6,
-    "fade_out_duration": 0.4,
+    "fade_in_duration": 0.15,
+    "fade_out_duration": 0.35,
     "random_start_offset": true,
     "beat_drop_sync": true,
     "bgm_meta_file": "bgm/bgm_meta.json"
   },
   "video": {
     "codec": "libx264",
+    "profile": "high",
+    "level": "4.2",
+    "color_space": "bt709",
     "preset": "veryfast",
     "crf": 20,
     "pix_fmt": "yuv420p",
     "movflags": "+faststart",
     "threads": 0
   },
+  "template_dnas": [
+    "obsidian_minimal",
+    "broll_cinema",
+    "glass_card",
+    "notes_typewriter",
+    "chat_midnight",
+    "split_contrast",
+    "listicle_3pt",
+    "lens_viewfinder"
+  ],
   "formats": {
     "standard": {
       "weight": 0.45,

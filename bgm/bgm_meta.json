@@ -1,0 +1,26 @@
+{
+  "bgm.mp3": {
+    "beat_drop_ms": 3200,
+    "best_start_sec": 0.0
+  },
+  "dark_1.mp3": {
+    "beat_drop_ms": 2000,
+    "best_start_sec": 0.0
+  },
+  "heartbreak_1.mp3": {
+    "beat_drop_ms": 3300,
+    "best_start_sec": 0.0
+  },
+  "motivation_1.mp3": {
+    "beat_drop_ms": 2100,
+    "best_start_sec": 0.0
+  },
+  "peace_1.mp3": {
+    "beat_drop_ms": 1200,
+    "best_start_sec": 0.0
+  },
+  "sad_1.mp3": {
+    "beat_drop_ms": 1500,
+    "best_start_sec": 0.0
+  }
+}
