@@ -163,46 +163,11 @@
       margin-bottom: 12px;
     }
 
-    @media (max-width: 480px) {
-      .header {
-        padding: 10px 10px;
-        gap: 6px;
-      }
-      .brand {
-        gap: 8px;
-      }
-      .brand-icon {
-        width: 36px;
-        height: 36px;
-        border-radius: 10px;
-      }
-      .brand-title {
-        font-size: 13px;
-        flex-wrap: wrap;
-        white-space: normal;
-        overflow: visible;
-        text-overflow: clip;
-        gap: 4px 6px;
-      }
-      .brand-sub {
-        white-space: normal;
-        overflow: visible;
-        text-overflow: clip;
-        font-size: 10px;
-      }
-      .header-actions {
-        gap: 4px;
-      }
-      .icon-btn {
-        width: 36px;
-        height: 36px;
-      }
-    }
-
     .brand {
       display: flex;
       align-items: center;
       gap: 12px;
+      flex: 1;
       min-width: 0;
     }
 
@@ -313,6 +278,43 @@
 
     .icon-btn:active {
       transform: scale(0.95);
+    }
+
+    @media (max-width: 480px) {
+      .header {
+        padding: 10px 10px;
+        gap: 8px;
+      }
+      .brand {
+        gap: 8px;
+      }
+      .brand-icon {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+      }
+      .brand-title {
+        font-size: 13px;
+        flex-wrap: wrap;
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
+        gap: 4px 6px;
+      }
+      .brand-sub {
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
+        font-size: 10px;
+      }
+      .header-actions {
+        gap: 4px;
+      }
+      .icon-btn {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+      }
     }
 
     .insights-alert {
@@ -985,12 +987,12 @@
 
     @media (max-width: 430px) {
       .excel-grid {
-        grid-template-columns: 86px 40px minmax(38px, 1fr) minmax(35px, 0.85fr) minmax(35px, 0.85fr) minmax(50px, 0.95fr);
+        grid-template-columns: 82px 46px minmax(42px, 1fr) minmax(35px, 0.85fr) minmax(35px, 0.85fr) minmax(48px, 0.95fr);
         font-size: 11px;
       }
       .excel-header {
-        font-size: 9.5px;
-        letter-spacing: 0.02em;
+        font-size: 9px;
+        letter-spacing: 0.01em;
       }
       .excel-header > div,
       .excel-header > button {
