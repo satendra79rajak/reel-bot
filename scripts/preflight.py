@@ -25,6 +25,14 @@ def run_preflight(strict_env=False):
         except Exception as e:
             errors.append(f"Invalid JSON in {fname}: {e}")
 
+    comp_path = os.path.join(ROOT, "competitors.json")
+    if os.path.exists(comp_path):
+        try:
+            with open(comp_path, "r", encoding="utf-8") as f:
+                json.load(f)
+        except Exception as e:
+            errors.append(f"Invalid JSON in competitors.json: {e}")
+
     # 2. Fonts & BGM assets (#0101)
     try:
         import make_reels_1 as mr

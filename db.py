@@ -112,6 +112,10 @@ V9_COLUMNS = [
     ("tracked_1h_at", "TEXT"),
     ("tracked_3h_at", "TEXT"),
     ("total_watch_time_ms", "INTEGER"),
+    # Competitor Viral Scout exact duration + cached BGM tracking
+    ("target_duration", "REAL"),
+    ("competitor_source", "TEXT"),
+    ("bgm_cache_key", "TEXT"),
 ]
 
 # New v10 tables (#176 duplicate-caption guard, #180 command audit, #0630 topic fatigue, Phase 3 brain)
@@ -221,6 +225,26 @@ NEW_TABLES = [
       media_id TEXT PRIMARY KEY,
       caption_prefix TEXT,
       published_at TEXT
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS competitor_used_quotes(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      source_handle TEXT NOT NULL,
+      source_media_id TEXT,
+      quote_hash TEXT NOT NULL,
+      quote_text TEXT NOT NULL,
+      used_at TEXT NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS competitor_bgm_cache(
+      cache_key TEXT PRIMARY KEY,
+      bgm_bytes BLOB,
+      duration_sec REAL,
+      cloudinary_public_id TEXT,
+      cloudinary_url TEXT,
+      created_at TEXT
     );
     """,
 ]
@@ -441,6 +465,11 @@ def prune(db, retention_days=120):
     m = db.execute(
         "DELETE FROM replied_comments WHERE replied_at<?", (cutoff,)
     ).rowcount
+    # Prune competitor BGM blobs for any reel no longer pending
+    db.execute(
+        "DELETE FROM competitor_bgm_cache WHERE cache_key NOT IN "
+        "(SELECT bgm_cache_key FROM reels WHERE status IN ('pending','processing') AND bgm_cache_key IS NOT NULL)"
+    )
     db.commit()
     if n or m:
         logger.info("Pruned %d reels + %d replied_comments older than %dd", n, m, retention_days)

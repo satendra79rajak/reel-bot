@@ -32,6 +32,7 @@ import ig_api as ig_mod
 import telegram_bot as tg_mod
 import make_reels_1 as mr_mod
 import core.learning as brain
+import engine.competitor_scout as comp_scout
 from publishers import ALL_PUBLISHERS
 from publishers.media_host import MediaHost
 
@@ -713,9 +714,31 @@ def fill_schedule(cfg, db, quotes_file=None):
     if not todo:
         return 0
     todo.sort(key=lambda t: t[2])
-    quotes = fetch_quotes(cfg, db, len(todo), quotes_file)
-    if len(quotes) < len(todo):
-        tg_mod.notify(cfg, f"Sirf {len(quotes)}/{len(todo)} naye unique quotes mile (65% dedup active).")
+
+    cfg_comp = None if quotes_file else comp_scout.load_competitor_config()
+    tok = current_token(cfg, db) if cfg_comp else ""
+    if cfg_comp and cfg_comp.get("enabled") and cfg_comp.get("pages") and tok:
+        from collections import defaultdict
+        by_day = defaultdict(list)
+        for item in todo:
+            by_day[item[0]].append(item)
+        todo = []
+        quotes = []
+        for day_key in sorted(by_day.keys()):
+            day_slots = by_day[day_key]
+            comp_picks = comp_scout.collect_day_competitor_quotes(
+                cfg, db, tok, len(day_slots), cfg_comp=cfg_comp
+            )
+            if len(comp_picks) < len(day_slots):
+                extra = fetch_quotes(cfg, db, len(day_slots) - len(comp_picks))
+                comp_picks.extend(extra)
+            for s_item, q_item in zip(day_slots, comp_picks):
+                todo.append(s_item)
+                quotes.append(q_item)
+    else:
+        quotes = fetch_quotes(cfg, db, len(todo), quotes_file)
+        if len(quotes) < len(todo):
+            tg_mod.notify(cfg, f"Sirf {len(quotes)}/{len(todo)} naye unique quotes mile (65% dedup active).")
 
     next_tag_num = int(db_mod.kv_get(db, "reminder_counter", "1"))
     bandit_rec = brain.sample_bandit_arm(
@@ -736,14 +759,16 @@ def fill_schedule(cfg, db, quotes_file=None):
             tdna = bandit_rec["template_dna"] if slot == bandit_rec["slot"] else mr_mod.assign_template_dna(q.get("_mood", "dark"), q.get("reel_format", "standard"))
         cur = db.execute(
             "INSERT OR IGNORE INTO reels(day,slot,line1,line2,caption,publish_at,status,updated_at,"
-            "topic,mood,reel_format,template_dna,tag_text,first_comment,word_count,char_count,reading_grade) "
-            "VALUES(?,?,?,?,?,?, 'pending', ?,?,?,?,?,?,?,?,?,?)",
+            "topic,mood,bgm_file,reel_format,template_dna,tag_text,first_comment,word_count,char_count,reading_grade,"
+            "target_duration,competitor_source,bgm_cache_key) "
+            "VALUES(?,?,?,?,?,?, 'pending', ?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 day, slot, q["line1"].strip(), q["line2"].strip(), q["caption"].strip(),
                 _iso_with_tz(when), _utcnow_iso(),
-                q.get("_topic", ""), q.get("_mood", "dark"),
+                q.get("_topic", ""), q.get("_mood", "dark"), q.get("bgm_file") or None,
                 q.get("reel_format", "standard"), tdna, tag_text, q.get("first_comment", ""),
                 wc, cc, grade,
+                q.get("target_duration"), q.get("competitor_source"), q.get("bgm_cache_key"),
             ),
         )
         if cur.lastrowid:
@@ -756,17 +781,57 @@ def fill_schedule(cfg, db, quotes_file=None):
 
 
 # --------------------------------------------------------------------- render / publish (#26-29, #9)
-def render_reel(row, out_dir):
-    bgm = mr_mod.pick_bgm(topic=row["topic"] or "", mood=row["mood"],
-                          exclude_bgm=row["exclude_bgm"])
+def _resolve_cached_competitor_bgm(row_dict, out_dir, db=None):
+    cache_key = row_dict.get("bgm_cache_key")
+    if not cache_key:
+        return None
+    owns_con = False
+    con = db
+    try:
+        if con is None and os.path.exists(DB_PATH):
+            con = sqlite3.connect(DB_PATH, timeout=15)
+            con.row_factory = sqlite3.Row
+            owns_con = True
+        if con is None:
+            return None
+        rec = con.execute(
+            "SELECT bgm_bytes FROM competitor_bgm_cache WHERE cache_key=?",
+            (cache_key,),
+        ).fetchone()
+        if rec and rec["bgm_bytes"]:
+            out_mp3 = os.path.join(out_dir, f"{cache_key}.mp3")
+            with open(out_mp3, "wb") as f:
+                f.write(rec["bgm_bytes"])
+            return out_mp3
+    except Exception as e:
+        logger.warning("competitor BGM cache load failed (%s): %s", cache_key, e)
+    finally:
+        if owns_con and con is not None:
+            con.close()
+    return None
+
+
+def render_reel(row, out_dir, db=None):
+    row_dict = dict(row)
+    cached_bgm = _resolve_cached_competitor_bgm(row_dict, out_dir, db=db)
+    if cached_bgm:
+        bgm = cached_bgm
+        custom_start = 0.0
+    else:
+        bgm = mr_mod.pick_bgm(topic=row_dict.get("topic") or "", mood=row_dict.get("mood"),
+                              exclude_bgm=row_dict.get("exclude_bgm"))
+        custom_start = None
     mp4 = os.path.join(out_dir, "reel.mp4")
-    tdna = row["template_dna"] if "template_dna" in row.keys() else None
+    tdna = row_dict.get("template_dna")
+    target_dur = row_dict.get("target_duration")
     mp4_path, used_bgm = mr_mod.render_full_reel(
-        row["line1"], row["line2"], mp4,
-        topic=row["topic"] or "", mood=row["mood"], bgm_path=bgm,
-        tag_text=row["tag_text"] or f"REMINDER #{row['id']:02d}",
-        reel_format=row["reel_format"] or "standard",
+        row_dict["line1"], row_dict["line2"], mp4,
+        topic=row_dict.get("topic") or "", mood=row_dict.get("mood"), bgm_path=bgm,
+        tag_text=row_dict.get("tag_text") or f"REMINDER #{row_dict['id']:02d}",
+        reel_format=row_dict.get("reel_format") or "standard",
         template_dna=tdna,
+        target_duration=target_dur,
+        custom_bgm_start_sec=custom_start,
     )
     return mp4_path, os.path.basename(used_bgm)
 
@@ -795,7 +860,7 @@ def post_reel(cfg, db, token, row):
 
     public_id = f"lensreel_{row['id']}_{int(time.time())}"
     with tempfile.TemporaryDirectory() as td:
-        mp4, used_bgm = render_reel(row, td)
+        mp4, used_bgm = render_reel(row, td, db=db)
         _maybe_mirror_telegram_channel(cfg, mp4, row)  # #100 / #30 cross-platform
         url = ig_mod._cloudinary_upload(cfg, mp4, public_id)
     try:

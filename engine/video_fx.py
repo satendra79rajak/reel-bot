@@ -248,6 +248,7 @@ def make_carousel5_mp4(slide_paths, audio_path, output_mp4, dur, mood="dark", st
 def render_full_reel(
     line1, line2, output_mp4, topic="", mood=None, bgm_path=None,
     tag_text="REMINDER #01", reel_format="standard", template_dna=None, cover_out=None,
+    target_duration=None, custom_bgm_start_sec=None,
 ):
     """Main render entry supporting all formats + 8 Template DNAs + cover.jpg (#0105, #0803)."""
     if not _ASSETS_CHECKED:
@@ -260,8 +261,13 @@ def render_full_reel(
         raise RuntimeError("BGM audio file not found.")
     palette = MOOD_PALETTES.get(mood_key, MOOD_PALETTES["dark"])
     beat_ms = get_beat_drop_offset(audio)
-    start_sec = pick_bgm_start_sec(audio)
+    start_sec = float(custom_bgm_start_sec) if custom_bgm_start_sec is not None else pick_bgm_start_sec(audio)
     dna = template_dna or ("split_contrast" if reel_format == "split" else ("listicle_3pt" if reel_format == "list3" else "obsidian_minimal"))
+
+    def _resolve_dur(fmt_key):
+        if target_duration is not None and float(target_duration) > 0:
+            return round(max(float(OUTPUT_CFG.get("min_duration", 4.0)), float(target_duration)), 2)
+        return calc_duration(line1, line2, fmt_key)
 
     with tempfile.TemporaryDirectory() as td:
         vo_path = synthesize_voiceover(line1, line2, os.path.join(td, "vo.mp3"), mood=mood_key)
@@ -270,7 +276,7 @@ def render_full_reel(
             p2 = os.path.join(td, "p2.png")
             create_split_slide_image("Part 1: What people see", line1, p1, tag_text, palette, highlight=False)
             create_split_slide_image("Part 2: What actually happens", line2, p2, tag_text, palette, highlight=True)
-            dur = calc_duration(line1, line2, "split")
+            dur = _resolve_dur("split")
             ok = make_split_reel_mp4(p1, p2, audio, output_mp4, dur, beat_ms, mood=mood_key, start_sec=start_sec)
 
         elif reel_format == "list3":
@@ -282,7 +288,7 @@ def render_full_reel(
                 p = os.path.join(td, f"slide{i}.png")
                 create_split_slide_image(f"Rule {i + 1}", b, p, tag_text, palette, highlight=(i == 0))
                 slide_paths.append(p)
-            dur = calc_duration(line1, line2, "list3")
+            dur = _resolve_dur("list3")
             ok = make_list3_reel_mp4(slide_paths, audio, output_mp4, dur, mood=mood_key, start_sec=start_sec)
 
         elif reel_format == "carousel5":
@@ -292,17 +298,17 @@ def render_full_reel(
                 p = os.path.join(td, f"slide{i}.png")
                 create_split_slide_image(f"Slide {i + 1}", b, p, tag_text, palette, highlight=(i == 0))
                 slide_paths.append(p)
-            dur = calc_duration(line1, line2, "carousel5")
+            dur = _resolve_dur("carousel5")
             ok = make_carousel5_mp4(slide_paths, audio, output_mp4, dur, mood=mood_key, start_sec=start_sec)
 
         elif reel_format == "question":
             p = os.path.join(td, "q.png")
             create_quote_image(line1, "[  _ _ _ _ _  ]", p, tag_text, palette, show_line2=True, template_dna=dna)
-            dur = calc_duration(line1, line2, "question")
+            dur = _resolve_dur("question")
             ok = make_reel_mp4(p, p, audio, output_mp4, dur, beat_ms, mood=mood_key, voiceover_path=vo_path, start_sec=start_sec)
 
         else:
-            dur = calc_duration(line1, line2, reel_format or "standard")
+            dur = _resolve_dur(reel_format or "standard")
             buildup = os.path.join(td, "buildup.png")
             full_img = os.path.join(td, "full.png")
             create_quote_image(line1, line2, buildup, tag_text, palette, show_line2=False, frame_idx=0, total_frames=int(dur * FPS), template_dna=dna)

@@ -319,11 +319,14 @@ def _dispatch(cfg, db, cmd, arg, chat, tz):
         kv_set(db, "manual_mood_boost", "" if mood_val == "clear" else mood_val)
         res = "Mood boost cleared." if mood_val == "clear" else f"⚡ Mood boost active: '{mood_val}' (+weight for 7 days)!"
         return res, res
+    if cmd == "/competitors":
+        msg = _cmd_competitors(db)
+        return msg, msg
     if cmd == "/start" and arg.startswith("remix_"):
         raw_id = arg.replace("remix_", "").strip()
         msg = _cmd_remix(cfg, db, raw_id, _main) if raw_id.isdigit() else "Usage: /start remix_<reel_id>"
         return msg, msg
-    msg = ("Known commands: /menu /pause /resume /postnow /status /settoken "
+    msg = ("Known commands: /menu /pause /resume /postnow /status /competitors /settoken "
            "/skip <id> /delete <id> /addquote line1 | line2 | caption /preview [id] /remix [id|top]")
     return msg, msg
 
@@ -570,6 +573,26 @@ def _cmd_remix(cfg, db, arg, main_mod):
     if not arg.isdigit():
         return "Usage: /remix <reel_id>  ya  /remix top"
     return main_mod._schedule_remix_reel(cfg, db, int(arg))
+
+
+def _cmd_competitors(db):
+    """Report current Page #01/#02 rolling cycle cursor & 60-day cooldown stats."""
+    import engine.competitor_scout as cs
+    cfg_comp = cs.load_competitor_config()
+    if not cfg_comp or not cfg_comp.get("pages"):
+        return "Competitors config active nahi hai."
+    pages = cfg_comp["pages"]
+    n = len(pages)
+    cur = int(_db.kv_get(db, "competitor_page_cursor", "0") or 0) % n
+    pa, pb = pages[cur], pages[(cur + 1) % n]
+    cutoff = _db._utcnow_iso_minus_days(int(cfg_comp.get("quote_cooldown_days", 60)))
+    used_n = db.execute("SELECT COUNT(*) FROM competitor_used_quotes WHERE used_at>=?", (cutoff,)).fetchone()[0]
+    cached_n = db.execute("SELECT COUNT(*) FROM competitor_bgm_cache").fetchone()[0]
+    return (
+        f"🎯 Competitor Scout ({n} pages)\n"
+        f"Next pair: #{cur+1:02d} @{pa} + #{((cur+1)%n)+1:02d} @{pb}\n"
+        f"60-day locked quotes: {used_n} | Cached BGMs: {cached_n}"
+    )
 
 
 def _fmt_local(iso, tz):
