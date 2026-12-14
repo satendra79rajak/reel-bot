@@ -104,9 +104,9 @@ jobs:
       - name: Tick (dry-run)
         if: ${{ inputs.dry_run == 'true' }}
         timeout-minutes: 10
-        run: python main.py tick --dry-run
+        run: python -u main.py tick --dry-run
 
       - name: Tick (live run)
         if: ${{ inputs.dry_run != 'true' }}
         timeout-minutes: 12
-        run: python main.py tick
+        run: python -u main.py tick

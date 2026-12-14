@@ -724,14 +724,26 @@ def fill_schedule(cfg, db, quotes_file=None):
             by_day[item[0]].append(item)
         todo = []
         quotes = []
+        sched_start = time.monotonic()
         for day_key in sorted(by_day.keys()):
+            if todo and (time.monotonic() - sched_start) > 300:
+                logger.info("Schedule backfill budget reached (300s); remaining days will fill next tick.")
+                break
             day_slots = by_day[day_key]
             comp_picks = comp_scout.collect_day_competitor_quotes(
                 cfg, db, tok, len(day_slots), cfg_comp=cfg_comp
             )
             if len(comp_picks) < len(day_slots):
-                extra = fetch_quotes(cfg, db, len(day_slots) - len(comp_picks))
-                comp_picks.extend(extra)
+                need_extra = len(day_slots) - len(comp_picks)
+                extra = []
+                try:
+                    if not (comp_scout._COOLDOWN_UNTIL and all(v > time.time() for v in comp_scout._COOLDOWN_UNTIL.values())):
+                        extra = fetch_quotes(cfg, db, need_extra)
+                except Exception as e:
+                    logger.warning("Fallback fetch_quotes skip: %s", str(e)[:120])
+                if len(extra) < need_extra and os.path.exists("quotes.json"):
+                    extra.extend(fetch_quotes(cfg, db, need_extra - len(extra), quotes_file="quotes.json"))
+                comp_picks.extend(extra[:need_extra])
             for s_item, q_item in zip(day_slots, comp_picks):
                 todo.append(s_item)
                 quotes.append(q_item)

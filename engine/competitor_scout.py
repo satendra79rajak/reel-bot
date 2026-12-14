@@ -19,6 +19,7 @@ import shutil
 import statistics
 import subprocess
 import tempfile
+import time
 import urllib.parse
 
 import requests
@@ -48,6 +49,7 @@ from .writer import (
 DEFAULT_COMPETITORS_FILE = "competitors.json"
 HANDLE_RE = re.compile(r"^[a-z0-9._]{1,30}$")
 _DEAD_MODELS = set()
+_COOLDOWN_UNTIL = {}
 _PREFERRED_MODEL = None
 
 
@@ -313,13 +315,16 @@ def _probe_video_audio_info(video_path):
         try:
             r = subprocess.run(
                 [ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "json", video_path],
-                capture_output=True, text=True, timeout=30,
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
             )
             dur = float((json.loads(r.stdout).get("format") or {}).get("duration") or 0.0)
         except Exception:
             dur = 0.0
     if dur <= 0:
-        r = subprocess.run([FFMPEG_PATH, "-i", video_path], capture_output=True, text=True, timeout=30)
+        r = subprocess.run(
+            [FFMPEG_PATH, "-i", video_path],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        )
         m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", r.stderr or "")
         if m:
             dur = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
@@ -327,7 +332,7 @@ def _probe_video_audio_info(video_path):
     # Reject completely silent / corrupted audio streams via volumedetect
     vr = subprocess.run(
         [FFMPEG_PATH, "-i", video_path, "-af", "volumedetect", "-f", "null", os.devnull],
-        capture_output=True, text=True, timeout=45,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45,
     )
     info = vr.stderr or ""
     has_audio = "Audio:" in info
@@ -368,7 +373,7 @@ def download_and_extract_assets(media_url, work_dir, cfg_comp):
         fpath = os.path.join(work_dir, f"frame_{idx}.jpg")
         subprocess.run(
             [FFMPEG_PATH, "-y", "-ss", f"{ts:.2f}", "-i", mp4_path, "-vframes", "1", "-vf", "scale=540:-2", fpath],
-            capture_output=True, text=True, timeout=30,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
         )
         if os.path.exists(fpath) and os.path.getsize(fpath) > 512:
             frames.append(fpath)
@@ -377,7 +382,7 @@ def download_and_extract_assets(media_url, work_dir, cfg_comp):
     if has_audio:
         r = subprocess.run(
             [FFMPEG_PATH, "-y", "-i", mp4_path, "-vn", "-acodec", "libmp3lame", "-b:a", "128k", mp3_path],
-            capture_output=True, text=True, timeout=60,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
         )
         if r.returncode == 0 and os.path.exists(mp3_path) and os.path.getsize(mp3_path) > 1024:
             max_bytes = int(cfg_comp.get("max_bgm_cache_bytes", 1572864))
@@ -419,28 +424,30 @@ def extract_verbatim_quote(caption, frame_paths=None):
                 contents.append(types.Part.from_bytes(data=f.read(), mime_type="image/jpeg"))
 
     prompt = (
-        "You are transcribing an Instagram quote reel.\n"
-        f"Caption context:\n{(caption or '')[:800]}\n\n"
+        "You are transcribing an Instagram quote reel and writing a fresh caption for @lensbysatendra.\n"
+        f"Original Caption context:\n{(caption or '')[:800]}\n\n"
         "TASK:\n"
         "1. Read the main quote shown ON SCREEN in the video frames (or from the caption if frames have no quote).\n"
-        "2. Keep the EXACT wording word-for-word (DO NOT remix, rephrase, improve, or translate meaning).\n"
+        "2. Keep the EXACT quote wording word-for-word (DO NOT remix, rephrase, improve, or translate meaning).\n"
         "3. SCRIPT RULE: Output MUST use Roman/Latin alphabet only. If the original quote is in Hindi Devanagari script, transliterate the exact same Hindi words phonetically into Roman Hinglish (e.g. 'जो बदल जाए वो यार कैसा' -> 'Jo badal jaye wo yaar kaisa'), with ZERO word changes.\n"
-        "4. EXCLUDE all @usernames, watermarks, 'follow for more', 'save this', 'tag someone', and #hashtags.\n"
+        "4. EXCLUDE all @usernames, watermarks, 'follow for more', 'save this', 'tag someone', and #hashtags from line1/line2.\n"
         "5. Split the EXACT quote naturally into `line1` (setup) and `line2` (punchline).\n"
-        "6. Set `has_voiceover_speech` true ONLY if visual subtitles clearly show long multi-speaker conversation/podcast dialogue instead of a standalone quote.\n"
-        "7. Set `valid_quote` false if there is no readable standalone quote.\n\n"
+        f"6. Also write a fresh `caption` (Line 1 hook < {CAPTION_CFG.get('hook_under_chars', 110)} chars + 2-4 concise Roman Hinglish/English lines + 4-5 hashtags excluding {', '.join(BANNED_TAGS)}) and one engaging `first_comment` question.\n"
+        "7. Set `has_voiceover_speech` true ONLY if visual subtitles clearly show long multi-speaker conversation/podcast dialogue instead of a standalone quote.\n"
+        "8. Set `valid_quote` false if there is no readable standalone quote.\n\n"
         "Output strict JSON ONLY:\n"
-        '{"valid_quote": true/false, "line1": "...", "line2": "...", "mood": "dark|motivation|sad|peace|heartbreak", "has_voiceover_speech": false}'
+        '{"valid_quote": true/false, "line1": "...", "line2": "...", "mood": "dark|motivation|sad|peace|heartbreak", "caption": "...", "first_comment": "...", "has_voiceover_speech": false}'
     )
     contents.append(prompt)
 
     for model in _ordered_models(client):
         try:
+            time.sleep(1.0)
             resp = client.models.generate_content(
                 model=model,
                 contents=contents,
                 config={
-                    "temperature": 0.1,
+                    "temperature": 0.2,
                     "response_mime_type": "application/json",
                 },
             )
@@ -459,7 +466,9 @@ def extract_verbatim_quote(caption, frame_paths=None):
             mood = (data.get("mood") or "dark").strip().lower()
             if mood not in ("dark", "motivation", "sad", "peace", "heartbreak"):
                 mood = detect_mood(f"{l1} {l2}")
-            return {"line1": l1, "line2": l2, "mood": mood}
+            ai_cap = (data.get("caption") or "").strip()
+            ai_fc = (data.get("first_comment") or "").strip()
+            return {"line1": l1, "line2": l2, "mood": mood, "caption": ai_cap, "first_comment": ai_fc}
         except Exception as e:
             _mark_model_err(model, e)
             logger.warning("extract_verbatim_quote %s fail: %s", model, str(e)[:120])
@@ -467,23 +476,34 @@ def extract_verbatim_quote(caption, frame_paths=None):
 
 
 def _ordered_models(client):
-    """Prioritize last working Gemini model and skip permanently 404/retired models."""
-    models = [m for m in get_text_models(client) if m not in _DEAD_MODELS]
-    if _PREFERRED_MODEL and _PREFERRED_MODEL in models:
-        models.remove(_PREFERRED_MODEL)
-        models.insert(0, _PREFERRED_MODEL)
-    return models or get_text_models(client)
+    """Prioritize last working Gemini flash model; cap to 3 models to prevent timeout loops."""
+    now = time.time()
+    all_m = [
+        m for m in get_text_models(client)
+        if m not in _DEAD_MODELS and _COOLDOWN_UNTIL.get(m, 0) <= now
+    ]
+    if not all_m:
+        all_m = [m for m in get_text_models(client) if m not in _DEAD_MODELS][:3]
+    # Prefer lightweight flash models over slow heavy/thinking models
+    all_m.sort(key=lambda s: (
+        0 if s == _PREFERRED_MODEL else (1 if "flash" in s.lower() else 2),
+        1 if "pro" in s.lower() or "thinking" in s.lower() else 0,
+    ))
+    return all_m[:3]
 
 
 def _mark_model_ok(model):
     global _PREFERRED_MODEL
     _PREFERRED_MODEL = model
+    _COOLDOWN_UNTIL.pop(model, None)
 
 
 def _mark_model_err(model, err):
     msg = str(err).lower()
     if "404" in msg or "not_found" in msg or "no longer available" in msg:
         _DEAD_MODELS.add(model)
+    elif "429" in msg or "503" in msg or "resource_exhausted" in msg or "unavailable" in msg:
+        _COOLDOWN_UNTIL[model] = time.time() + 45.0
 
 
 def generate_ai_caption_for_quote(line1, line2, mood="dark"):
@@ -596,7 +616,13 @@ def _pick_from_page(cfg, db, token, handle, want_count, cfg_comp):
                 logger.info("cooldown skip @%s media %s", handle, mid)
                 continue
 
-            ai_caption, first_comment = generate_ai_caption_for_quote(q["line1"], q["line2"], mood=q["mood"])
+            ai_caption = (q.get("caption") or "").strip()
+            first_comment = (q.get("first_comment") or "").strip()
+            if not ai_caption or DEVANAGARI_RE.search(ai_caption) or not passes_safety(ai_caption):
+                ai_caption, first_comment = generate_ai_caption_for_quote(q["line1"], q["line2"], mood=q["mood"])
+            else:
+                ai_caption = ai_caption[:2100]
+                first_comment = first_comment[:300] or "Kya aap bhi is baat se relate karte ho?"
             cache_key = ""
             bgm_label = ""
             if bgm_bytes and dur_sec:
@@ -656,7 +682,7 @@ def collect_day_competitor_quotes(cfg, db, token, need_count, cfg_comp=None):
 
     # Reserve scan ONLY if Page A or Page B yielded fewer than needed (e.g. private/failed page)
     step = 2
-    while len(out) < need_count and step < min(n_pages, 6):
+    while len(out) < need_count and step < min(n_pages, 4):
         r_idx = (cursor + step) % n_pages
         extra = _pick_from_page(cfg, db, token, pages[r_idx], need_count - len(out), cfg_comp)
         out.extend(extra)
