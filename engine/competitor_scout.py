@@ -47,6 +47,8 @@ from .writer import (
 
 DEFAULT_COMPETITORS_FILE = "competitors.json"
 HANDLE_RE = re.compile(r"^[a-z0-9._]{1,30}$")
+_DEAD_MODELS = set()
+_PREFERRED_MODEL = None
 
 
 def _utcnow_iso():
@@ -105,6 +107,7 @@ def load_competitor_config(path=DEFAULT_COMPETITORS_FILE):
     raw.setdefault("outlier_tier1_ratio", 2.5)
     raw.setdefault("outlier_tier2_ratio", 1.2)
     raw.setdefault("scan_media_limit", 60)
+    raw.setdefault("max_candidates_per_page", 10)
     raw.setdefault("max_bgm_cache_bytes", 1572864)
     return raw
 
@@ -407,7 +410,6 @@ def _split_verbatim_two_lines(text):
 def extract_verbatim_quote(caption, frame_paths=None):
     """Extract EXACT word-for-word quote (NO remixing) from keyframes or caption."""
     client = get_client()
-    models = get_text_models(client)
     from google.genai import types
 
     contents = []
@@ -421,17 +423,18 @@ def extract_verbatim_quote(caption, frame_paths=None):
         f"Caption context:\n{(caption or '')[:800]}\n\n"
         "TASK:\n"
         "1. Read the main quote shown ON SCREEN in the video frames (or from the caption if frames have no quote).\n"
-        "2. Output the EXACT VERBATIM quote word-for-word. DO NOT remix, rephrase, improve, or translate any words.\n"
-        "3. EXCLUDE all @usernames, watermarks, 'follow for more', 'save this', 'tag someone', and #hashtags.\n"
-        "4. Split the EXACT quote naturally into `line1` (setup) and `line2` (punchline) with NO word added or removed.\n"
-        "5. Set `has_voiceover_speech` true ONLY if visual subtitles clearly show long multi-speaker conversation/podcast dialogue instead of a standalone quote.\n"
-        "6. Set `valid_quote` false if there is no readable standalone quote.\n\n"
+        "2. Keep the EXACT wording word-for-word (DO NOT remix, rephrase, improve, or translate meaning).\n"
+        "3. SCRIPT RULE: Output MUST use Roman/Latin alphabet only. If the original quote is in Hindi Devanagari script, transliterate the exact same Hindi words phonetically into Roman Hinglish (e.g. 'जो बदल जाए वो यार कैसा' -> 'Jo badal jaye wo yaar kaisa'), with ZERO word changes.\n"
+        "4. EXCLUDE all @usernames, watermarks, 'follow for more', 'save this', 'tag someone', and #hashtags.\n"
+        "5. Split the EXACT quote naturally into `line1` (setup) and `line2` (punchline).\n"
+        "6. Set `has_voiceover_speech` true ONLY if visual subtitles clearly show long multi-speaker conversation/podcast dialogue instead of a standalone quote.\n"
+        "7. Set `valid_quote` false if there is no readable standalone quote.\n\n"
         "Output strict JSON ONLY:\n"
         '{"valid_quote": true/false, "line1": "...", "line2": "...", "mood": "dark|motivation|sad|peace|heartbreak", "has_voiceover_speech": false}'
     )
     contents.append(prompt)
 
-    for model in models:
+    for model in _ordered_models(client):
         try:
             resp = client.models.generate_content(
                 model=model,
@@ -441,6 +444,7 @@ def extract_verbatim_quote(caption, frame_paths=None):
                     "response_mime_type": "application/json",
                 },
             )
+            _mark_model_ok(model)
             data = json.loads(resp.text)
             if isinstance(data, list) and data:
                 data = data[0]
@@ -457,8 +461,29 @@ def extract_verbatim_quote(caption, frame_paths=None):
                 mood = detect_mood(f"{l1} {l2}")
             return {"line1": l1, "line2": l2, "mood": mood}
         except Exception as e:
+            _mark_model_err(model, e)
             logger.warning("extract_verbatim_quote %s fail: %s", model, str(e)[:120])
     return None
+
+
+def _ordered_models(client):
+    """Prioritize last working Gemini model and skip permanently 404/retired models."""
+    models = [m for m in get_text_models(client) if m not in _DEAD_MODELS]
+    if _PREFERRED_MODEL and _PREFERRED_MODEL in models:
+        models.remove(_PREFERRED_MODEL)
+        models.insert(0, _PREFERRED_MODEL)
+    return models or get_text_models(client)
+
+
+def _mark_model_ok(model):
+    global _PREFERRED_MODEL
+    _PREFERRED_MODEL = model
+
+
+def _mark_model_err(model, err):
+    msg = str(err).lower()
+    if "404" in msg or "not_found" in msg or "no longer available" in msg:
+        _DEAD_MODELS.add(model)
 
 
 def generate_ai_caption_for_quote(line1, line2, mood="dark"):
@@ -475,7 +500,7 @@ def generate_ai_caption_for_quote(line1, line2, mood="dark"):
             f'- Include `first_comment`: one engaging question to trigger comments\n\n'
             f'Output strict JSON ONLY: {{"caption": "...", "first_comment": "..."}}'
         )
-        for model in get_text_models(client):
+        for model in _ordered_models(client):
             try:
                 resp = client.models.generate_content(
                     model=model,
@@ -486,6 +511,7 @@ def generate_ai_caption_for_quote(line1, line2, mood="dark"):
                         "response_mime_type": "application/json",
                     },
                 )
+                _mark_model_ok(model)
                 d = json.loads(resp.text)
                 if isinstance(d, list) and d:
                     d = d[0]
@@ -493,7 +519,8 @@ def generate_ai_caption_for_quote(line1, line2, mood="dark"):
                 fc = (d.get("first_comment") or "").strip()
                 if cap and not DEVANAGARI_RE.search(cap) and passes_safety(cap):
                     return cap[:2100], fc[:300]
-            except Exception:
+            except Exception as e:
+                _mark_model_err(model, e)
                 continue
     except Exception:
         pass
@@ -528,9 +555,11 @@ def _pick_from_page(cfg, db, token, handle, want_count, cfg_comp):
 
     ranked = score_and_rank_reels(raw_reels, cfg_comp)
     cooldown_days = int(cfg_comp.get("quote_cooldown_days", 60))
+    max_try = int(cfg_comp.get("max_candidates_per_page", 10))
+    tried = 0
 
     for item in ranked:
-        if len(picks) >= want_count:
+        if len(picks) >= want_count or tried >= max_try:
             break
         mid = str(item.get("id") or "")
         cap = item.get("caption") or ""
@@ -538,6 +567,7 @@ def _pick_from_page(cfg, db, token, handle, want_count, cfg_comp):
 
         if mid and is_media_on_cooldown(db, mid, cooldown_days=cooldown_days):
             continue
+        tried += 1
 
         dur_sec = None
         bgm_bytes = None
@@ -576,6 +606,11 @@ def _pick_from_page(cfg, db, token, handle, want_count, cfg_comp):
 
             record_used_quote(db, handle, mid, q["line1"], q["line2"])
             tdna = assign_template_dna(q["mood"], "standard")
+            logger.info(
+                "picked @%s media %s (tier=%s ratio=%s dur=%ss bgm=%s): %s / %s",
+                handle, mid, item.get("_tier"), item.get("_ratio"), dur_sec,
+                "exact" if cache_key else "pool", q["line1"], q["line2"],
+            )
             picks.append({
                 "line1": q["line1"],
                 "line2": q["line2"],

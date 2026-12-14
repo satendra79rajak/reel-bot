@@ -11,6 +11,7 @@
   "outlier_tier1_ratio": 2.5,
   "outlier_tier2_ratio": 1.2,
   "scan_media_limit": 60,
+  "max_candidates_per_page": 10,
   "max_bgm_cache_bytes": 1572864,
   "pages": [
     "ajju_dhanka08",
