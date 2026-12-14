@@ -165,29 +165,37 @@
 
     @media (max-width: 480px) {
       .header {
-        padding: 10px 12px;
-        gap: 8px;
+        padding: 10px 10px;
+        gap: 6px;
       }
       .brand {
-        gap: 9px;
+        gap: 8px;
       }
       .brand-icon {
-        width: 38px;
-        height: 38px;
-        border-radius: 11px;
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
       }
       .brand-title {
-        font-size: 13.5px;
+        font-size: 13px;
         flex-wrap: wrap;
         white-space: normal;
-        gap: 5px;
+        overflow: visible;
+        text-overflow: clip;
+        gap: 4px 6px;
+      }
+      .brand-sub {
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
+        font-size: 10px;
       }
       .header-actions {
-        gap: 5px;
+        gap: 4px;
       }
       .icon-btn {
-        width: 38px;
-        height: 38px;
+        width: 36px;
+        height: 36px;
       }
     }
 
@@ -977,7 +985,7 @@
 
     @media (max-width: 430px) {
       .excel-grid {
-        grid-template-columns: 82px 42px minmax(40px, 1fr) minmax(36px, 0.85fr) minmax(36px, 0.85fr) minmax(54px, 0.95fr);
+        grid-template-columns: 86px 40px minmax(38px, 1fr) minmax(35px, 0.85fr) minmax(35px, 0.85fr) minmax(50px, 0.95fr);
         font-size: 11px;
       }
       .excel-header {
@@ -986,24 +994,26 @@
       }
       .excel-header > div,
       .excel-header > button {
-        padding: 9px 4px;
+        padding: 9px 3px;
         white-space: nowrap;
       }
       .excel-header > :first-child,
       .reel-row > :first-child {
-        padding-left: 10px;
+        padding-left: 8px;
+        padding-right: 2px;
       }
       .excel-header > :last-child,
       .reel-row > :last-child {
-        padding-right: 10px;
+        padding-right: 8px;
       }
       .reel-row > div {
-        padding: 10px 4px 5px;
-        font-size: 11.5px;
+        padding: 10px 3px 5px;
+        font-size: 11px;
       }
       .reel-row > :first-child {
-        font-size: 10.5px;
+        font-size: 10px;
         white-space: nowrap;
+        text-overflow: clip;
       }
     }
 
