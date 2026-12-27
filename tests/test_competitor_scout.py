@@ -195,6 +195,29 @@ class TestCompetitorScout(unittest.TestCase):
         self.assertEqual(joined, long_line)
         self.assertIsNotNone(font_cached(FONT_BOLD, 44))
 
+        # Queue sanitizer caps future days at max_per_day and removes off-niche pending entries
+        with tempfile.TemporaryDirectory() as td:
+            con = db_mod.open_db(os.path.join(td, "q.db"))
+            for idx, (s, l1, l2) in enumerate([
+                ("09:00", "Waqt sabka aata hai,", "bas khamoshi se mehnat jari rakho."),
+                ("13:00", "Logon ki baatein dil par mat lo,", "apne kaam se jawab do."),
+                ("18:00", "Bhid mein chalne wale nahi,", "akela chalne wale itihaas likhte hain."),
+                ("21:00", "Peak from marvel", "short"),
+                ("21:30", "Har khamoshi kamzori nahi hoti,", "kuch toofan se pehle ki shanti hoti hai."),
+                ("22:00", "Kamzor log badla lete hain,", "mazboot log aage badh jaate hain."),
+            ]):
+                con.execute(
+                    "INSERT INTO reels(day, slot, line1, line2, caption, publish_at, status) "
+                    "VALUES('2099-01-01', ?, ?, ?, 'C', '2099-01-01T10:00:00+00:00', 'pending')",
+                    (s, l1, l2),
+                )
+            con.commit()
+            removed = main_mod._sanitize_pending_queue(con, cfg_comp, max_per_day=4)
+            self.assertGreaterEqual(removed, 2)
+            rem = con.execute("SELECT COUNT(*) FROM reels WHERE day='2099-01-01'").fetchone()[0]
+            self.assertEqual(rem, 4)
+            con.close()
+
 
 if __name__ == "__main__":
     unittest.main()

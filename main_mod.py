@@ -688,13 +688,13 @@ def fetch_quotes(cfg, db, need, quotes_file=None):
 
 
 # --------------------------------------------------------------------- schedule filling (#131, #135, #139, #140)
-def _sanitize_pending_queue(db, cfg_comp):
-    """Purge any future pending reels that fail quality/profanity/length gates so they auto-refill cleanly."""
+def _sanitize_pending_queue(db, cfg_comp, max_per_day=4):
+    """Purge weak/off-niche future pending reels AND prevent >max_per_day double-booking on slot updates."""
     if not cfg_comp:
         return 0
     now_iso = _utcnow_iso()
     rows = db.execute(
-        "SELECT id, line1, line2 FROM reels WHERE status='pending' AND publish_at > ?",
+        "SELECT id, day, line1, line2 FROM reels WHERE status='pending' AND publish_at > ? ORDER BY id DESC",
         (now_iso,),
     ).fetchall()
     removed = 0
@@ -704,6 +704,28 @@ def _sanitize_pending_queue(db, cfg_comp):
             db.execute("DELETE FROM reels WHERE id=?", (r["id"],))
             removed += 1
             logger.info("Queue sanitizer removed weak/off-niche pending #%s (%s): %s", r["id"], reason, r["line1"])
+
+    # Trim any day that exceeded max_per_day due to slot time updates; prefer keeping upcoming peak-slot entries
+    cap = max(1, int(max_per_day or 4))
+    over_days = db.execute(
+        "SELECT day, COUNT(*) c FROM reels WHERE status IN ('pending','processing','done') "
+        "GROUP BY day HAVING c > ?",
+        (cap,),
+    ).fetchall()
+    for od in over_days:
+        excess = int(od["c"]) - cap
+        victims = db.execute(
+            "SELECT id FROM reels WHERE day=? AND status='pending' "
+            "ORDER BY CASE WHEN publish_at <= ? THEN 0 "
+            "WHEN slot IN ('10:30','13:30','19:00','21:30','11:00','14:30','19:30','22:00') THEN 2 ELSE 1 END ASC, "
+            "id ASC LIMIT ?",
+            (od["day"], now_iso, excess),
+        ).fetchall()
+        for v in victims:
+            db.execute("DELETE FROM reels WHERE id=?", (v["id"],))
+            removed += 1
+            logger.info("Queue sanitizer trimmed excess slot #%s on %s (cap=%d)", v["id"], od["day"], cap)
+
     if removed:
         db.commit()
     return removed
@@ -717,14 +739,24 @@ def fill_schedule(cfg, db, quotes_file=None):
 
     cfg_comp = None if quotes_file else comp_scout.load_competitor_config()
     if cfg_comp and cfg_comp.get("enabled"):
-        _sanitize_pending_queue(db, cfg_comp)
+        _sanitize_pending_queue(db, cfg_comp, max_per_day=len(cfg.get("slots") or [1, 2, 3, 4]))
 
     todo = []
     for d in range(cfg["days_ahead"] + 1):
         day = today + dt.timedelta(days=d)
         # #135: weekend slots override evaluated per target day
         use_slots = list(cfg["weekend_slots"]) if day.weekday() >= 5 else list(cfg["slots"])
+        existing_day_cnt = db.execute(
+            "SELECT COUNT(*) FROM reels WHERE day=? AND status IN ('pending','processing','done')",
+            (day.isoformat(),),
+        ).fetchone()[0]
+        day_need = max(0, len(use_slots) - int(existing_day_cnt or 0))
+        if day_need == 0:
+            continue
+        added_today = 0
         for slot in use_slots:
+            if added_today >= day_need:
+                break
             if db.execute("SELECT 1 FROM reels WHERE day=? AND slot=?",
                           (day.isoformat(), slot)).fetchone():
                 continue
@@ -735,6 +767,7 @@ def fill_schedule(cfg, db, quotes_file=None):
             if when <= now + dt.timedelta(minutes=4):
                 when = now + dt.timedelta(minutes=4)
             todo.append((day.isoformat(), slot, when))
+            added_today += 1
 
     if not todo:
         return 0
