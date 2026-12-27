@@ -261,8 +261,8 @@ Instagram page @lensbysatendra — generate 16 viral Hindi/Hinglish quotes (Roma
 Each quote must have EXACTLY these fields (strict JSON):
 - line1: Setup (3-8 words, strong 0.3s pattern-interrupt hook, optional emoji like 🚩 ⚜️ 🗿)
 - line2: Punchline (3-8 words, emotional payoff / twist)
-- caption: 4-6 lines micro-story (40% chance) OR 2-line standard. Line 1 < {CAPTION_CFG.get('hook_under_chars', 110)} chars hook (#118). Include 2 broad + 2 mid + 1 niche hashtag (#115).
-- first_comment: Provocative question — rotate 5 styles: Binary debate / Rate 1-10 / Fill-in-blank / Tag-a-friend / Confession (#119).
+- caption: Line 1 hook MUST be < {CAPTION_CFG.get('hook_under_chars', 105)} chars (raw emotional insight, no clichés). Body: 1-2 tight Roman Hinglish lines with searchable keywords (`hindi shayari`, `deep quotes`, `zindagi`) + ONE natural Share/Save nudge. Include EXACTLY 5 niche hashtags (never use banned or generic spam tags).
+- first_comment: Authentic 1-line Hinglish debate/confession/tag-a-friend prompt people actually reply to (no robotic English survey phrasing).
 - reel_format: one of {list(FORMAT_CFG.keys())} per distribution.
 - template_dna: one of {TEMPLATE_DNAS}.
 - tag_type: "REMINDER" | "LIFE RULE" | "DEEP LINE"

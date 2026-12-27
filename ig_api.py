@@ -278,13 +278,14 @@ def build_media_payload(row, cfg):
         "caption": caption,
         # #27 / #0406 strategic share_to_feed toggle
         "share_to_feed": bool(row.get("share_to_feed", True)),
-        # #26 thumbnail at 2.5s — or explicit high-CTR cover_url (#0105)
-        "thumb_offset": 2500,
         # #28 branded audio metadata
         "audio_name": f'{cfg.get("brand_handle", "@lensbysatendra")} - {row.get("mood") or "mindset"}',
     }
     if row.get("cover_url"):
         payload["cover_url"] = row["cover_url"]
+    else:
+        # #26 fallback thumbnail at 2.5s when explicit cover_url isn't provided
+        payload["thumb_offset"] = 2500
     # #29 optional location tagging for regional Explore discovery
     loc = (cfg.get("location_id") or row.get("location_id") or "").strip()
     if loc:

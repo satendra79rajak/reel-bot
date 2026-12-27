@@ -167,6 +167,34 @@ class TestCompetitorScout(unittest.TestCase):
             self.assertEqual(con.execute("SELECT COUNT(*) FROM competitor_bgm_cache").fetchone()[0], 0)
             con.close()
 
+    def test_quality_filters_tier_priority_and_wrap_no_truncation(self):
+        cfg_comp = {"min_quote_words": 5, "max_quote_words": 22, "max_quote_chars": 135, "outlier_tier1_ratio": 2.5, "outlier_tier2_ratio": 1.2}
+        # Reject profanity, meme captions, and tiny fragments; allow punctuation-cleaned Hindi/Hinglish quotes
+        self.assertFalse(cs.validate_quote_fit("Only my mother", "shut the fuck up!", cfg_comp)[0])
+        self.assertFalse(cs.validate_quote_fit("Peak from marvel", "with wink emoji", cfg_comp)[0])
+        self.assertFalse(cs.validate_quote_fit("Apne experience se", "bolta hu", cfg_comp)[0])
+        self.assertEqual(cs.clean_quote_punctuation("~Lala waqt aane do..!!"), "Lala waqt aane do..!")
+        self.assertTrue(cs.validate_quote_fit("~Waqt sabka aata hai,", "bas khamoshi se mehnat jari rakho.", cfg_comp)[0])
+
+        # Tier-1 outlier (even without media_url) must outrank Tier-3 flops that happen to have media_url
+        mixed = [
+            {"id": "low_media", "view_count": 20000, "like_count": 800, "comments_count": 5, "media_url": "http://x/low.mp4"},
+            {"id": "med_media", "view_count": 24000, "like_count": 900, "comments_count": 8, "media_url": "http://x/med.mp4"},
+            {"id": "base", "view_count": 22000, "like_count": 850, "comments_count": 6, "media_url": "http://x/base.mp4"},
+            {"id": "viral_tier1", "view_count": 280000, "like_count": 18000, "comments_count": 400, "media_url": ""},
+        ]
+        ranked = cs.score_and_rank_reels(mixed, cfg_comp)
+        self.assertEqual(ranked[0]["id"], "viral_tier1")
+        self.assertEqual(ranked[0]["_tier"], 1)
+
+        # Typography wrap_line with max_lines=None must preserve every single word of a 22-word quote
+        from engine.typography import wrap_line, MAX_TEXT_W, FONT_BOLD, font_cached
+        long_line = "baad jel aur bel ki chinta main bilkul bhi nahi karta hoon samjhe"
+        lines = wrap_line("", long_line, 44, MAX_TEXT_W, font_path=FONT_BOLD, max_lines=None)
+        joined = " ".join(b for _, b in lines)
+        self.assertEqual(joined, long_line)
+        self.assertIsNotNone(font_cached(FONT_BOLD, 44))
+
 
 if __name__ == "__main__":
     unittest.main()

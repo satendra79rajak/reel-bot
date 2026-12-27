@@ -27,14 +27,14 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(BASE)
 
 DEFAULT_SLOTS = [
-    "09:00", "13:00", "18:00", "21:00",
-]  # #6: 3-4 optimal slots/day instead of 12 to stop self-cannibalization
+    "10:30", "13:30", "19:00", "21:30",
+]  # Peak-retention IST slots aligned to morning break, lunch, evening unwind, night reflection
 
 DB_PATH = os.path.join("state", "schedule.db")
 RETENTION_DAYS_KEY = "retention_days"
 
 WEEKEND_SLOTS = [
-    "10:00", "14:00", "19:00", "22:00",
+    "11:00", "14:30", "19:30", "22:00",
 ]
 
 ENV_MAP = {

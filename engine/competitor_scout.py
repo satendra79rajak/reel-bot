@@ -101,11 +101,13 @@ def load_competitor_config(path=DEFAULT_COMPETITORS_FILE):
     raw.setdefault("enabled", True)
     raw.setdefault("quotes_per_page_per_day", 2)
     raw.setdefault("quote_cooldown_days", 60)
-    raw.setdefault("max_quote_words", 24)
-    raw.setdefault("min_quote_words", 3)
-    raw.setdefault("max_quote_chars", 150)
+    raw.setdefault("max_quote_words", 22)
+    raw.setdefault("min_quote_words", 5)
+    raw.setdefault("max_quote_chars", 135)
     raw.setdefault("min_duration_sec", 4.0)
     raw.setdefault("max_duration_sec", 35.0)
+    raw.setdefault("min_render_duration_sec", 5.5)
+    raw.setdefault("max_render_duration_sec", 8.5)
     raw.setdefault("outlier_tier1_ratio", 2.5)
     raw.setdefault("outlier_tier2_ratio", 1.2)
     raw.setdefault("scan_media_limit", 60)
@@ -179,27 +181,55 @@ def record_used_quote(db, source_handle, source_media_id, line1, line2):
     )
 
 
+_PROFANITY_RE = re.compile(
+    r"\b(fuck|fucking|bitch|shit|asshole|bastard|dickhead|chutiya|madarchod|bhosd\w*|gandu|randi|harami)\b",
+    re.IGNORECASE,
+)
+_NON_QUOTE_JUNK = (
+    "follow for more", "link in bio", "dm for credit", "subscribe",
+    "peak from marvel", "wait for the end", "watch till end",
+    "part 2 in", "comment link", "save for later only", "repost from",
+)
+_SPAM_GENERIC_TAGS = {"#viral", "#fyp", "#explore", "#explorepage", "#foryou", "#foryoupage", "#trending", "#instagood", "#lifestyle", "#vibes"}
+
+
+def clean_quote_punctuation(text):
+    """Strip OCR/scraping noise (~, leading bullets/quotes/spaces) without changing words."""
+    s = re.sub(r"\s+", " ", (text or "").strip())
+    s = re.sub(r"^[~\|\*\-•\s]+", "", s)
+    s = re.sub(r"\.\.+!+", "..!", s)
+    return s.strip()
+
+
 def validate_quote_fit(line1, line2, cfg_comp):
-    """Reject empty, Devanagari, unsafe, watermark-tainted, or oversized quotes."""
-    l1 = re.sub(r"\s+", " ", (line1 or "").strip())
-    l2 = re.sub(r"\s+", " ", (line2 or "").strip())
+    """Reject empty, profanity, meme captions, Devanagari, watermarks, or oversized quotes."""
+    l1 = clean_quote_punctuation(line1)
+    l2 = clean_quote_punctuation(line2)
     if not l1 or not l2:
         return False, "empty"
 
-    # Reject leftover competitor handle tags or follow CTAs
+    # Reject leftover competitor handle tags, profanity, or meme clip captions
     combined = f"{l1} {l2}".strip()
-    if re.search(r"@[a-z0-9._]{2,}", combined.lower()):
+    low = combined.lower()
+    if re.search(r"@[a-z0-9._]{2,}", low):
         return False, "contains_handle"
-    if any(bad in combined.lower() for bad in ("follow for more", "link in bio", "dm for credit", "subscribe")):
-        return False, "cta_junk"
+    if _PROFANITY_RE.search(combined):
+        return False, "profanity"
+    if any(bad in low for bad in _NON_QUOTE_JUNK):
+        return False, "cta_or_meme_junk"
+
+    # Must contain actual meaningful letters (reject thin 5-word scraps & emoji captions)
+    alpha_chars = sum(1 for ch in combined if ch.isalpha())
+    if alpha_chars < 24:
+        return False, "too_short_alpha"
 
     if DEVANAGARI_RE.search(combined):
         return False, "devanagari"
 
     words = combined.split()
-    min_w = int(cfg_comp.get("min_quote_words", 3))
-    max_w = int(cfg_comp.get("max_quote_words", 24))
-    max_c = int(cfg_comp.get("max_quote_chars", 150))
+    min_w = int(cfg_comp.get("min_quote_words", 5))
+    max_w = int(cfg_comp.get("max_quote_words", 22))
+    max_c = int(cfg_comp.get("max_quote_chars", 135))
     if len(words) < min_w or len(words) > max_w or len(combined) > max_c:
         return False, f"length({len(words)}w/{len(combined)}c)"
 
@@ -291,7 +321,7 @@ def score_and_rank_reels(reels, cfg_comp):
             tier = 3
 
         has_media = 1 if r.get("media_url") else 0
-        # Sort priority: media_url present first -> Tier (1 > 2 > 3) -> outlier score * comment boost
+        # Rank Tier (1 > 2 > 3) FIRST so viral Tier-1 outliers aren't buried under Tier-3 flops
         score = ratio * eng_boost
         scored.append({
             **r,
@@ -303,7 +333,7 @@ def score_and_rank_reels(reels, cfg_comp):
             "_score": round(score, 4),
         })
 
-    scored.sort(key=lambda x: (-x["_has_media"], x["_tier"], -x["_score"]))
+    scored.sort(key=lambda x: (x["_tier"], -x["_has_media"], -x["_score"]))
     return scored
 
 
@@ -378,10 +408,19 @@ def download_and_extract_assets(media_url, work_dir, cfg_comp):
         if os.path.exists(fpath) and os.path.getsize(fpath) > 512:
             frames.append(fpath)
 
+    min_render = float(cfg_comp.get("min_render_duration_sec", 5.5))
+    max_render = float(cfg_comp.get("max_render_duration_sec", 8.5))
+    out_dur = round(max(min_render, min(raw_dur, max_render)), 2)
+
     bgm_bytes = None
     if has_audio:
+        # When source clip is long, take the energetic hook slice (skip 1s fade-in if >11s)
+        ss_off = 1.5 if raw_dur > max_render + 3.0 else 0.0
         r = subprocess.run(
-            [FFMPEG_PATH, "-y", "-i", mp4_path, "-vn", "-acodec", "libmp3lame", "-b:a", "128k", mp3_path],
+            [
+                FFMPEG_PATH, "-y", "-ss", f"{ss_off:.2f}", "-t", f"{out_dur:.2f}",
+                "-i", mp4_path, "-vn", "-acodec", "libmp3lame", "-b:a", "128k", mp3_path,
+            ],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
         )
         if r.returncode == 0 and os.path.exists(mp3_path) and os.path.getsize(mp3_path) > 1024:
@@ -390,7 +429,7 @@ def download_and_extract_assets(media_url, work_dir, cfg_comp):
                 with open(mp3_path, "rb") as af:
                     bgm_bytes = af.read()
 
-    return raw_dur, frames, bgm_bytes
+    return out_dur, frames, bgm_bytes
 
 
 def _split_verbatim_two_lines(text):
@@ -430,11 +469,15 @@ def extract_verbatim_quote(caption, frame_paths=None):
         "1. Read the main quote shown ON SCREEN in the video frames (or from the caption if frames have no quote).\n"
         "2. Keep the EXACT quote wording word-for-word (DO NOT remix, rephrase, improve, or translate meaning).\n"
         "3. SCRIPT RULE: Output MUST use Roman/Latin alphabet only. If the original quote is in Hindi Devanagari script, transliterate the exact same Hindi words phonetically into Roman Hinglish (e.g. 'जो बदल जाए वो यार कैसा' -> 'Jo badal jaye wo yaar kaisa'), with ZERO word changes.\n"
-        "4. EXCLUDE all @usernames, watermarks, 'follow for more', 'save this', 'tag someone', and #hashtags from line1/line2.\n"
+        "4. EXCLUDE all @usernames, leading `~` or bullet symbols, watermarks, 'follow for more', 'save this', 'tag someone', and #hashtags from line1/line2.\n"
         "5. Split the EXACT quote naturally into `line1` (setup) and `line2` (punchline).\n"
-        f"6. Also write a fresh `caption` (Line 1 hook < {CAPTION_CFG.get('hook_under_chars', 110)} chars + 2-4 concise Roman Hinglish/English lines + 4-5 hashtags excluding {', '.join(BANNED_TAGS)}) and one engaging `first_comment` question.\n"
+        "6. Also write a high-retention `caption` for @lensbysatendra:\n"
+        f"   - Line 1 MUST be a raw emotional observation under {CAPTION_CFG.get('hook_under_chars', 105)} chars (no generic hype like 'Stay positive' or 'Attitude is everything').\n"
+        "   - Body: 1-2 short Hinglish lines weaving searchable terms (`hindi shayari`, `deep quotes`, `zindagi sach`) + ONE natural Share/Save nudge (e.g. 'Unhe bhejo jo bina bole samajhte hain' or 'Save karlo jab man bhari ho').\n"
+        f"   - End with EXACTLY 5 niche hashtags (never use #viral #fyp #trending #explore #lifestyle #vibes or {', '.join(BANNED_TAGS)}).\n"
+        "   - Write `first_comment`: natural conversational Hinglish prompt people actually reply to (e.g. 'Sach batao — haan ya na?', 'Us 1 insaan ka naam ya pehla letter likho 👇').\n"
         "7. Set `has_voiceover_speech` true ONLY if visual subtitles clearly show long multi-speaker conversation/podcast dialogue instead of a standalone quote.\n"
-        "8. Set `valid_quote` false if there is no readable standalone quote.\n\n"
+        "8. Set `valid_quote` false if there is no meaningful life/mindset/shayari quote (e.g. reject casual clip titles like 'Peak from marvel', movie edits, profanity, or random emojis).\n\n"
         "Output strict JSON ONLY:\n"
         '{"valid_quote": true/false, "line1": "...", "line2": "...", "mood": "dark|motivation|sad|peace|heartbreak", "caption": "...", "first_comment": "...", "has_voiceover_speech": false}'
     )
@@ -459,8 +502,8 @@ def extract_verbatim_quote(caption, frame_paths=None):
                 return None
             if data.get("has_voiceover_speech"):
                 return None
-            l1 = (data.get("line1") or "").strip()
-            l2 = (data.get("line2") or "").strip()
+            l1 = clean_quote_punctuation(data.get("line1") or "")
+            l2 = clean_quote_punctuation(data.get("line2") or "")
             if l1 and not l2:
                 l1, l2 = _split_verbatim_two_lines(l1)
             mood = (data.get("mood") or "dark").strip().lower()
@@ -506,18 +549,39 @@ def _mark_model_err(model, err):
         _COOLDOWN_UNTIL[model] = time.time() + 45.0
 
 
+def _sanitize_caption_tags(caption):
+    """Strip spam hashtags and enforce max 5 targeted niche hashtags."""
+    tags = re.findall(r"#[A-Za-z0-9_]+", caption or "")
+    body = re.sub(r"#[A-Za-z0-9_]+", "", caption or "").strip()
+    body = re.sub(r"\n{3,}", "\n\n", body)
+    clean_tags = []
+    for t in tags:
+        tl = t.lower()
+        if tl in _SPAM_GENERIC_TAGS or tl.lstrip("#") in BANNED_TAGS:
+            continue
+        if tl not in [c.lower() for c in clean_tags]:
+            clean_tags.append(t)
+    if len(clean_tags) < 3:
+        for fb in ("#hindishayari", "#hindiquotes", "#deepquotes", "#kadwasach", "#silentmindset"):
+            if fb not in [c.lower() for c in clean_tags]:
+                clean_tags.append(fb)
+            if len(clean_tags) >= 5:
+                break
+    return f"{body}\n\n{' '.join(clean_tags[:5])}".strip()
+
+
 def generate_ai_caption_for_quote(line1, line2, mood="dark"):
-    """Generate fresh @lensbysatendra caption & first_comment WITHOUT altering the quote."""
+    """Generate fresh @lensbysatendra caption & natural Hinglish first_comment WITHOUT altering the quote."""
     try:
         client = get_client()
         prompt = (
             f'Write an engaging Instagram Reels caption for @lensbysatendra for this exact quote (DO NOT change the quote):\n'
             f'Quote: "{line1} {line2}"\nMood: {mood}\n\n'
             f'Requirements:\n'
-            f'- Line 1 hook under {CAPTION_CFG.get("hook_under_chars", 110)} chars (Roman Hinglish/English, NO Devanagari)\n'
-            f'- 2-4 concise relatable lines\n'
-            f'- Include 4-5 hashtags (2 broad + 2 mid + 1 niche). Banned hashtags: {", ".join(BANNED_TAGS)}\n'
-            f'- Include `first_comment`: one engaging question to trigger comments\n\n'
+            f'- Line 1 MUST hook emotionally under {CAPTION_CFG.get("hook_under_chars", 105)} chars (Roman Hinglish, zero clichés like "Stay positive" or "Attitude is everything")\n'
+            f'- Body: 1-2 tight Hinglish lines weaving natural search terms (`hindi shayari`, `deep quotes`, `zindagi`) + ONE natural Share/Save nudge\n'
+            f'- End with EXACTLY 5 niche hashtags (never use #viral #fyp #trending #lifestyle #vibes or {", ".join(BANNED_TAGS)})\n'
+            f'- `first_comment`: natural 1-line Hinglish prompt viewers reply to quickly (no corporate/HR English questions)\n\n'
             f'Output strict JSON ONLY: {{"caption": "...", "first_comment": "..."}}'
         )
         for model in _ordered_models(client):
@@ -535,7 +599,7 @@ def generate_ai_caption_for_quote(line1, line2, mood="dark"):
                 d = json.loads(resp.text)
                 if isinstance(d, list) and d:
                     d = d[0]
-                cap = (d.get("caption") or "").strip()
+                cap = _sanitize_caption_tags((d.get("caption") or "").strip())
                 fc = (d.get("first_comment") or "").strip()
                 if cap and not DEVANAGARI_RE.search(cap) and passes_safety(cap):
                     return cap[:2100], fc[:300]
@@ -546,9 +610,10 @@ def generate_ai_caption_for_quote(line1, line2, mood="dark"):
         pass
 
     return (
-        f"Jo baat dil par lagti hai, wahi sabse zyada sach hoti hai.\n\n"
-        f"#lensbysatendra #mindset #reelsindia #deepquotes #{mood}",
-        "Kya aap bhi is baat se relate karte ho?",
+        f"Jo baat dil par lagti hai, wahi sabse gehri hoti hai.\n"
+        f"Unhe bhejo jo bina bole samajh jaate hain.\n\n"
+        f"#hindishayari #hindiquotes #deepquotes #kadwasach #{mood}quotes",
+        "Sach batao — kis kis ke saath ye ho chuka hai? Haan ya na 👇",
     )
 
 
@@ -607,22 +672,24 @@ def _pick_from_page(cfg, db, token, handle, want_count, cfg_comp):
             if not q:
                 continue
 
-            ok_fit, reason = validate_quote_fit(q["line1"], q["line2"], cfg_comp)
+            clean_l1 = clean_quote_punctuation(q["line1"])
+            clean_l2 = clean_quote_punctuation(q["line2"])
+            ok_fit, reason = validate_quote_fit(clean_l1, clean_l2, cfg_comp)
             if not ok_fit:
                 logger.info("reject @%s quote %s (%s)", handle, mid, reason)
                 continue
 
-            if is_quote_on_cooldown(db, mid, q["line1"], q["line2"], cooldown_days=cooldown_days):
+            if is_quote_on_cooldown(db, mid, clean_l1, clean_l2, cooldown_days=cooldown_days):
                 logger.info("cooldown skip @%s media %s", handle, mid)
                 continue
 
-            ai_caption = (q.get("caption") or "").strip()
+            ai_caption = _sanitize_caption_tags((q.get("caption") or "").strip())
             first_comment = (q.get("first_comment") or "").strip()
             if not ai_caption or DEVANAGARI_RE.search(ai_caption) or not passes_safety(ai_caption):
-                ai_caption, first_comment = generate_ai_caption_for_quote(q["line1"], q["line2"], mood=q["mood"])
+                ai_caption, first_comment = generate_ai_caption_for_quote(clean_l1, clean_l2, mood=q["mood"])
             else:
                 ai_caption = ai_caption[:2100]
-                first_comment = first_comment[:300] or "Kya aap bhi is baat se relate karte ho?"
+                first_comment = first_comment[:300] or "Sach batao — agree ya disagree? 👇"
             cache_key = ""
             bgm_label = ""
             if bgm_bytes and dur_sec:
@@ -630,19 +697,23 @@ def _pick_from_page(cfg, db, token, handle, want_count, cfg_comp):
                 _save_bgm_cache(db, cache_key, bgm_bytes, dur_sec, cfg=cfg)
                 bgm_label = f"comp_{handle}.mp3"
 
-            record_used_quote(db, handle, mid, q["line1"], q["line2"])
-            tdna = assign_template_dna(q["mood"], "standard")
+            record_used_quote(db, handle, mid, clean_l1, clean_l2)
+            # Add smart format diversity: ~25% crisp 'split' contrast reels when 2-part lines are strong
+            fmt_choice = "standard"
+            if len(clean_l1.split()) >= 4 and len(clean_l2.split()) >= 4 and (tried % 4 == 0):
+                fmt_choice = "split"
+            tdna = assign_template_dna(q["mood"], fmt_choice)
             logger.info(
-                "picked @%s media %s (tier=%s ratio=%s dur=%ss bgm=%s): %s / %s",
+                "picked @%s media %s (tier=%s ratio=%s dur=%ss fmt=%s bgm=%s): %s / %s",
                 handle, mid, item.get("_tier"), item.get("_ratio"), dur_sec,
-                "exact" if cache_key else "pool", q["line1"], q["line2"],
+                fmt_choice, "exact" if cache_key else "pool", clean_l1, clean_l2,
             )
             picks.append({
-                "line1": q["line1"],
-                "line2": q["line2"],
+                "line1": clean_l1,
+                "line2": clean_l2,
                 "caption": ai_caption,
                 "first_comment": first_comment,
-                "reel_format": "standard",
+                "reel_format": fmt_choice,
                 "template_dna": tdna if tdna in TEMPLATE_DNAS else "obsidian_minimal",
                 "tag_type": "DEEP LINE",
                 "_topic": f"@{handle}",

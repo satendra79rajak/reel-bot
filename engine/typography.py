@@ -125,8 +125,8 @@ def line_width(emoji, body, size, font_path=FONT_BOLD):
     return w
 
 
-def wrap_line(emoji, body, size, max_w, font_path=FONT_BOLD):
-    """Word-wrap to max 2 lines (#34)."""
+def wrap_line(emoji, body, size, max_w, font_path=FONT_BOLD, max_lines=4):
+    """Word-wrap cleanly without silently truncating quote endings."""
     words = body.split()
     if not words:
         return [(emoji, "")]
@@ -143,7 +143,7 @@ def wrap_line(emoji, body, size, max_w, font_path=FONT_BOLD):
             cur = [w]
     if cur:
         lines.append((emoji if not lines else "", " ".join(cur)))
-    return lines[:2]
+    return lines[:max_lines] if max_lines else lines
 
 
 def draw_quote_line(img, draw, x, baseline, emoji, body, size, highlight, palette, ss=1):
@@ -242,18 +242,18 @@ def _draw_base_chrome(img, draw, tag_text, palette, ss=1):
     )
     draw.text((ml + 34 * ss, ty), tag, font=tag_font, fill=PEACH, anchor="lm")
 
-    # Subtle micro-watermark (#0114)
-    wm_font = font_cached(FONT_REG, 20 * ss)
+    # Subtle micro-watermark (#0114) positioned cleanly below progress track
+    wm_font = font_cached(FONT_REG, 22 * ss)
     draw.text(
-        ((W - 180) * ss, (SAFE_BOTTOM - 22) * ss),
+        ((W - 180) * ss, (SAFE_BOTTOM - 8) * ss),
         BRAND["brand_handle"],
-        font=wm_font, fill=(130, 130, 140), anchor="rm",
+        font=wm_font, fill=(155, 155, 168), anchor="rm",
     )
 
-    fy = 1480 * ss
+    fy = 1495 * ss
     small = font_cached(FONT_REG, 26 * ss)
-    draw.text(((W * ss) // 2, fy), "Save & share this reminder .", font=small, fill=GREY, anchor="mm")
-    draw.text(((W * ss) // 2, fy + 40 * ss), f"IG | {BRAND['brand_handle']} .", font=small, fill=GREY, anchor="mm")
+    draw.text(((W * ss) // 2, fy), "Bhejo usse jise iski zarurat hai .", font=small, fill=GREY, anchor="mm")
+    draw.text(((W * ss) // 2, fy + 40 * ss), f"IG | {BRAND['brand_handle']}", font=small, fill=GREY, anchor="mm")
 
 
 @lru_cache(maxsize=16)
@@ -358,23 +358,26 @@ def create_quote_image(
     e1, b1 = split_emoji(line1)
     e2, b2 = split_emoji(line2)
 
-    size = 72 * ss
+    size = 70 * ss
     max_w = MAX_TEXT_W * ss
-    lines1 = wrap_line(e1, b1, size, max_w, font_path=FONT_MED)
-    lines2 = wrap_line(e2, b2, size, max_w, font_path=FONT_BOLD)
-    while size > RENDER_CFG["min_font_size"] * ss:
-        lines1 = wrap_line(e1, b1, size, max_w, font_path=FONT_MED)
-        lines2 = wrap_line(e2, b2, size, max_w, font_path=FONT_BOLD)
-        if len(lines1) <= 2 and len(lines2) <= 2:
-            too_wide = any(line_width(em, bd, size, FONT_MED) > max_w for em, bd in lines1) or \
-                       any(line_width(em, bd, size, FONT_BOLD) > max_w for em, bd in lines2)
-            if not too_wide:
-                break
+    floor_sz = max(36, RENDER_CFG["min_font_size"] - 8) * ss
+    lines1 = wrap_line(e1, b1, size, max_w, font_path=FONT_MED, max_lines=None)
+    lines2 = wrap_line(e2, b2, size, max_w, font_path=FONT_BOLD, max_lines=None)
+    while size > floor_sz:
+        lines1 = wrap_line(e1, b1, size, max_w, font_path=FONT_MED, max_lines=None)
+        lines2 = wrap_line(e2, b2, size, max_w, font_path=FONT_BOLD, max_lines=None)
+        total_lines = len(lines1) + len(lines2)
+        too_wide = any(line_width(em, bd, size, FONT_MED) > max_w for em, bd in lines1) or \
+                   any(line_width(em, bd, size, FONT_BOLD) > max_w for em, bd in lines2)
+        if not too_wide and len(lines1) <= 3 and len(lines2) <= 3 and (total_lines <= 4 or size <= 44 * ss):
+            break
         size -= 2 * ss
 
-    line_h = size * 1.35
+    line_h = size * 1.32
+    content_top = max(SAFE_TOP, 645) * ss
+    content_bottom = min(SAFE_BOTTOM, 1345) * ss
     total_h = (len(lines1) + (len(lines2) if show_line2 else 0)) * line_h
-    start_y = SAFE_TOP * ss + ((SAFE_BOTTOM - SAFE_TOP) * ss - total_h) // 2 + int(size * 0.85)
+    start_y = content_top + ((content_bottom - content_top) - total_h) // 2 + int(size * 0.85)
     assert validate_safezone(MARGIN_LEFT, SAFE_TOP, W - 120, SAFE_BOTTOM)
 
     y = start_y
@@ -424,19 +427,20 @@ def create_split_slide_image(part_label, text_line, output_path, tag_text="Deep 
 
     e, b = split_emoji(text_line)
     fp = FONT_BOLD if highlight else FONT_MED
-    size = int(70 * ss)
+    size = int(68 * ss)
     max_w = MAX_TEXT_W * ss
-    lines = wrap_line(e, b, size, max_w, font_path=fp)
-    while size > RENDER_CFG["min_font_size"] * ss:
-        lines = wrap_line(e, b, size, max_w, font_path=fp)
-        if len(lines) <= 2 and not any(line_width(em, bd, size, fp) > max_w for em, bd in lines):
+    floor_sz = max(36, RENDER_CFG["min_font_size"] - 8) * ss
+    lines = wrap_line(e, b, size, max_w, font_path=fp, max_lines=None)
+    while size > floor_sz:
+        lines = wrap_line(e, b, size, max_w, font_path=fp, max_lines=None)
+        if len(lines) <= 3 and not any(line_width(em, bd, size, fp) > max_w for em, bd in lines):
             break
         size -= 2 * ss
-    y = int(1030 * ss)
+    y = int(1015 * ss)
     for emoji, body in lines:
         draw_quote_line(img, draw, MARGIN_LEFT * ss + (int(22 * ss) if highlight else 0), y,
                         emoji, body, size, highlight=highlight, palette=palette, ss=ss)
-        y += size * 1.35
+        y += size * 1.32
 
     img = img.resize((W, H), Image.LANCZOS)
     img.save(output_path, quality=95)
@@ -444,7 +448,7 @@ def create_split_slide_image(part_label, text_line, output_path, tag_text="Deep 
 
 
 def create_cover_image(line1, line2, output_jpg, tag_text="Deep line", palette=None):
-    """Render high-CTR 1:1 grid-safe cover.jpg (#0105)."""
+    """Render high-CTR grid-safe cover.jpg keeping all text inside 1:1/3:4 center crop."""
     return create_quote_image(
         line1, line2, output_jpg, tag_text=tag_text, palette=palette,
         show_line2=True, template_dna="obsidian_minimal",

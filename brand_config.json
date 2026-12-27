@@ -74,6 +74,7 @@
     "zoom_hook_frames": 15,
     "zoom_start_scale": 1.05,
     "zoom_end_scale": 1.00,
+    "max_static_duration_sec": 8.5,
     "vignette_enabled": true,
     "vignette_strength": 0.3,
     "noise_level": 2,
@@ -83,14 +84,14 @@
       "blur": 4,
       "opacity": 0.4
     },
-    "pill_corner_radius": 12,
+    "pill_corner_radius": 14,
     "pill_padding": [22, 14],
     "tension_cue": {
       "enabled": true,
       "type": "progress_bar",
       "color": [214, 31, 58],
       "height": 4,
-      "y_position": 1400
+      "y_position": 1395
     }
   },
   "audio": {
@@ -171,40 +172,40 @@
   },
   "seo": {
     "hashtag_tiers": {
-      "broad": ["reelsindia", "hindiquotes", "mindset", "motivation", "selfgrowth"],
-      "mid": ["deepquotes", "relatable", "lifequotes", "silentwisdom", "darkpsychology"],
-      "niche": ["overthinkingrelatable", "middleclassmindset", "silentgrind", "stoicmindset", "healingjourney"]
+      "broad": ["hindishayari", "hindiquotes", "mindset", "selfgrowth", "shayari"],
+      "mid": ["deepquotes", "relatablequotes", "lifequotes", "kadwasach", "zindagiquotes"],
+      "niche": ["silentmindset", "2amthoughts", "eklavyamindset", "silentgrind", "hindithoughts"]
     },
     "hinglish_phrases": [
       "shayari", "zindagi", "relatable", "hindiquotes", "deepquotes",
-      "sach", "kadwa sach", "life lessons", "mindset shift"
+      "sach", "kadwa sach", "life lessons", "mindset shift", "hindi shayari"
     ],
-    "banned_tags": ["f4f", "l4l", "followforfollow", "likeforlike", "spam", "bot", "promo", "advertisement", "giveaway"],
+    "banned_tags": ["f4f", "l4l", "followforfollow", "likeforlike", "spam", "bot", "promo", "advertisement", "giveaway", "viral", "fyp", "explore", "explorepage", "foryou", "trending", "instagood"],
     "per_reel": {"broad": 2, "mid": 2, "niche": 1}
   },
   "captions": {
     "micro_story_chance": 0.40,
-    "micro_story_lines": [4, 6],
-    "polarizing_chance": 0.20,
-    "hook_under_chars": 110,
+    "micro_story_lines": [3, 5],
+    "polarizing_chance": 0.25,
+    "hook_under_chars": 105,
     "read_caption_cue": true,
     "first_comment_styles": [
       "Binary debate",
-      "Rate 1-10",
+      "Haan ya Na poll",
       "Fill-in-blank",
-      "Tag-a-friend",
-      "Confession"
+      "Tag a silent friend",
+      "Late night confession"
     ]
   },
   "gemini": {
-    "text_models": ["gemini-3-flash-preview", "gemini-2.5-flash", "gemini-4-hydrogen"],
+    "text_models": ["gemini-2.5-flash", "gemini-3-flash-preview"],
     "creative_temperature": 0.9,
     "creative_top_p": 0.95,
     "critic_temperature": 0.3,
     "critic_top_p": 0.9,
     "strict_json_schema": true,
     "max_retries_per_model": 2,
-    "fallback_models": ["gemini-3-flash-preview"],
+    "fallback_models": ["gemini-2.5-flash"],
     "token_telemetry": true
   },
   "bgm_pools": {

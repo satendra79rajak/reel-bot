@@ -688,11 +688,36 @@ def fetch_quotes(cfg, db, need, quotes_file=None):
 
 
 # --------------------------------------------------------------------- schedule filling (#131, #135, #139, #140)
+def _sanitize_pending_queue(db, cfg_comp):
+    """Purge any future pending reels that fail quality/profanity/length gates so they auto-refill cleanly."""
+    if not cfg_comp:
+        return 0
+    now_iso = _utcnow_iso()
+    rows = db.execute(
+        "SELECT id, line1, line2 FROM reels WHERE status='pending' AND publish_at > ?",
+        (now_iso,),
+    ).fetchall()
+    removed = 0
+    for r in rows:
+        ok, reason = comp_scout.validate_quote_fit(r["line1"], r["line2"], cfg_comp)
+        if not ok:
+            db.execute("DELETE FROM reels WHERE id=?", (r["id"],))
+            removed += 1
+            logger.info("Queue sanitizer removed weak/off-niche pending #%s (%s): %s", r["id"], reason, r["line1"])
+    if removed:
+        db.commit()
+    return removed
+
+
 def fill_schedule(cfg, db, quotes_file=None):
     tz = ZoneInfo(cfg["timezone"])
     now = _utcnow()
     today = now.astimezone(tz).date()
     jitter = cfg["jitter_minutes"]  # #171 widened to ±20-25 via config default
+
+    cfg_comp = None if quotes_file else comp_scout.load_competitor_config()
+    if cfg_comp and cfg_comp.get("enabled"):
+        _sanitize_pending_queue(db, cfg_comp)
 
     todo = []
     for d in range(cfg["days_ahead"] + 1):
@@ -715,7 +740,6 @@ def fill_schedule(cfg, db, quotes_file=None):
         return 0
     todo.sort(key=lambda t: t[2])
 
-    cfg_comp = None if quotes_file else comp_scout.load_competitor_config()
     tok = current_token(cfg, db) if cfg_comp else ""
     if cfg_comp and cfg_comp.get("enabled") and cfg_comp.get("pages") and tok:
         from collections import defaultdict
@@ -823,7 +847,7 @@ def _resolve_cached_competitor_bgm(row_dict, out_dir, db=None):
     return None
 
 
-def render_reel(row, out_dir, db=None):
+def render_reel(row, out_dir, db=None, cover_out=None):
     row_dict = dict(row)
     cached_bgm = _resolve_cached_competitor_bgm(row_dict, out_dir, db=db)
     if cached_bgm:
@@ -842,6 +866,7 @@ def render_reel(row, out_dir, db=None):
         tag_text=row_dict.get("tag_text") or f"REMINDER #{row_dict['id']:02d}",
         reel_format=row_dict.get("reel_format") or "standard",
         template_dna=tdna,
+        cover_out=cover_out,
         target_duration=target_dur,
         custom_bgm_start_sec=custom_start,
     )
@@ -871,14 +896,26 @@ def post_reel(cfg, db, token, row):
             pass
 
     public_id = f"lensreel_{row['id']}_{int(time.time())}"
+    cover_public_id = f"{public_id}_cov"
+    cover_url = None
     with tempfile.TemporaryDirectory() as td:
-        mp4, used_bgm = render_reel(row, td, db=db)
+        cov_path = os.path.join(td, "cover.jpg")
+        mp4, used_bgm = render_reel(row, td, db=db, cover_out=cov_path)
         _maybe_mirror_telegram_channel(cfg, mp4, row)  # #100 / #30 cross-platform
         url = ig_mod._cloudinary_upload(cfg, mp4, public_id)
+        if os.path.exists(cov_path):
+            try:
+                cover_url = ig_mod._cloudinary_upload(cfg, cov_path, cover_public_id, resource_type="image")
+            except Exception as e:
+                logger.warning("cover upload skip #%s: %s", row["id"], str(e)[:100])
+                cover_url = None
     try:
+        payload_row = {**dict(row), "video_url": url}
+        if cover_url:
+            payload_row["cover_url"] = cover_url
         container = ig_mod.ig_request(
             "POST", cfg, token, f"{ig_id}/media",
-            json=ig_mod.build_media_payload({**dict(row), "video_url": url}, cfg),
+            json=ig_mod.build_media_payload(payload_row, cfg),
         )["id"]
         db.execute("UPDATE reels SET container_id=?, bgm_file=? WHERE id=?",
                    (container, used_bgm, row["id"]))
@@ -893,6 +930,8 @@ def post_reel(cfg, db, token, row):
         return str(mid), used_bgm
     finally:
         ig_mod._cloudinary_delete(cfg, public_id)
+        if cover_url:
+            ig_mod._cloudinary_delete(cfg, cover_public_id, resource_type="image")
 
 
 def _wait_finished(cfg, token, container):
@@ -1239,9 +1278,11 @@ def _gemini_contextual_reply(cfg, comment_text, row, loyalty_count=1):
 def _maybe_auto_story_share(cfg, db, token, row, live_views):
     if row["story_shared_at"] or live_views is None:
         return
-    avg_row = db.execute("SELECT AVG(views_24h) a FROM reels WHERE views_24h IS NOT NULL").fetchone()
-    avg_v = avg_row["a"] if avg_row and avg_row["a"] else 0
-    threshold = max(int(avg_v * 1.5), cfg["early_viral_views"])
+    avg_row = db.execute("SELECT AVG(views_24h) a FROM reels WHERE views_24h IS NOT NULL AND views_24h > 0").fetchone()
+    avg_v = float(avg_row["a"]) if avg_row and avg_row["a"] else 0.0
+    # Dynamic Story-share threshold: trigger on >1.25x account median/avg once past 150 views so Stories stay active as account scales
+    dyn_floor = max(150, int(avg_v * 1.25)) if avg_v > 0 else 150
+    threshold = min(cfg["early_viral_views"], dyn_floor) if avg_v < cfg["early_viral_views"] else max(dyn_floor, cfg["early_viral_views"])
     if live_views < threshold:
         return
     story_caption = (

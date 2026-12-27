@@ -54,23 +54,27 @@ def _video_codec_flags():
 
 
 def _progress_bar_filter(dur, mood="dark"):
-    """Minimalist 4px completion progress bar via FFmpeg drawbox (#0113)."""
+    """Minimalist 4px completion progress bar cleanly above watermark (#0113)."""
     accent_hex = MOOD_PALETTES.get(mood, MOOD_PALETTES["dark"]).get("accent_hex", "#D61F3A").lstrip("#")
     safe_dur = max(0.5, float(dur))
-    return f",drawbox=x=96:y=1410:w='(888)*t/{safe_dur:.2f}':h=4:color=0x{accent_hex}@0.75:t=fill"
+    y_pos = int((RENDER_CFG.get("tension_cue") or {}).get("y_position", 1395))
+    return f",drawbox=x=96:y={y_pos}:w='(888)*t/{safe_dur:.2f}':h=4:color=0x{accent_hex}@0.82:t=fill"
 
 
 def _build_filter_single(buildup_path, full_path, dur, bgm_path, beat_ms, mood="dark", voiceover_idx=None, tempo_shift=1.0):
+    # Hit punchline before the ~2.5s swipe-away cliff (1.1s - 1.85s max)
+    t0 = min(beat_ms / 1000.0, 1.85, max(0.9, dur * 0.34))
+    t1 = max(dur - t0, 1.8)
+    n0 = max(1, int(round(t0 * FPS)))
+    n1 = max(1, int(round(t1 * FPS)))
+    # Continuous smooth camera push across buildup + impulse punch & slow cinema push on reveal
     zoom_expr = (
-        f"if(lt(on,{RENDER_CFG['zoom_hook_frames']}),"
+        f"if(lt(on,{n0}),"
         f"{RENDER_CFG['zoom_start_scale']}-"
-        f"({RENDER_CFG['zoom_start_scale']}-{RENDER_CFG['zoom_end_scale']})*on/{RENDER_CFG['zoom_hook_frames']},"
+        f"({RENDER_CFG['zoom_start_scale']}-{RENDER_CFG['zoom_end_scale']})*on/{n0},"
         f"{RENDER_CFG['zoom_end_scale']})"
     )
-    # Subtle 100% -> 103% -> 100% impulse pulse at punchline reveal (#0205)
-    t0 = min(beat_ms / 1000.0, max(1.0, dur - 2.0))
-    t1 = max(dur - t0, 2.0)
-    punch_expr = f"1.00+0.028*exp(-pow(on/10,2))"
+    punch_expr = f"1.00+0.028*exp(-pow(on/10,2))+0.045*min(1,on/{n1})"
     pbar = _progress_bar_filter(dur, mood=mood)
 
     vf = (
@@ -89,10 +93,12 @@ def _build_filter_single(buildup_path, full_path, dur, bgm_path, beat_ms, mood="
 
 def _build_filter_split(p1_path, p2_path, dur, bgm_path, beat_ms, mood="dark", voiceover_idx=None, tempo_shift=1.0):
     half = dur / 2.0
+    nh = max(1, int(round(half * FPS)))
     pbar = _progress_bar_filter(dur, mood=mood)
+    z_expr = f"1.01+0.045*min(1,on/{nh})"
     vf = (
-        f"[0:v]zoompan=z='1.05':d=1:s={W}x{H}:fps={FPS},trim=duration={half:.2f},setpts=PTS-STARTPTS[v0];"
-        f"[1:v]zoompan=z='1.05':d=1:s={W}x{H}:fps={FPS},trim=duration={half:.2f},setpts=PTS-STARTPTS[v1];"
+        f"[0:v]zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS},trim=duration={half:.2f},setpts=PTS-STARTPTS[v0];"
+        f"[1:v]zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS},trim=duration={half:.2f},setpts=PTS-STARTPTS[v1];"
         f"[v0][v1]concat=n=2:v=1:a=0,"
         f"vignette=angle='PI/5':eval=init,"
         f"noise=alls={RENDER_CFG['noise_level']}:allf=t+u{pbar}[vout]"
@@ -152,8 +158,8 @@ def _probe_duration(mp4_path):
 def make_reel_mp4(buildup_path, full_path, audio_path, output_mp4, dur, beat_ms=2000, mood="dark", voiceover_path=None, start_sec=0.0):
     vo_idx = 3 if (voiceover_path and os.path.exists(voiceover_path)) else None
     vf, af = _build_filter_single(buildup_path, full_path, dur, audio_path, beat_ms, mood=mood, voiceover_idx=vo_idx)
-    t0 = min(beat_ms / 1000.0, max(1.0, dur - 2.0))
-    t1 = max(dur - t0, 2.0)
+    t0 = min(beat_ms / 1000.0, 1.85, max(0.9, dur * 0.34))
+    t1 = max(dur - t0, 1.8)
     cmd = [
         FFMPEG_PATH, "-y",
         "-framerate", str(FPS), "-loop", "1", "-t", f"{t0:.3f}", "-i", buildup_path,
@@ -265,9 +271,11 @@ def render_full_reel(
     dna = template_dna or ("split_contrast" if reel_format == "split" else ("listicle_3pt" if reel_format == "list3" else "obsidian_minimal"))
 
     def _resolve_dur(fmt_key):
+        max_static = float(RENDER_CFG.get("max_static_duration_sec", 8.5))
+        min_dur = float(OUTPUT_CFG.get("min_duration", 4.0))
         if target_duration is not None and float(target_duration) > 0:
-            return round(max(float(OUTPUT_CFG.get("min_duration", 4.0)), float(target_duration)), 2)
-        return calc_duration(line1, line2, fmt_key)
+            return round(max(min_dur, min(float(target_duration), max_static)), 2)
+        return round(min(calc_duration(line1, line2, fmt_key), max_static), 2)
 
     with tempfile.TemporaryDirectory() as td:
         vo_path = synthesize_voiceover(line1, line2, os.path.join(td, "vo.mp3"), mood=mood_key)
